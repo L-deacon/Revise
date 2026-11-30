@@ -61,10 +61,13 @@ p { margin: 0 0 12px; }
 .small { font-size: .85rem; }
 .center { text-align: center; }
 
+/* Side padding never smaller than 16px, but bigger where iOS needs room:
+   on the folded iPhone Duo the clock + Dynamic Island sit in a strip down
+   the RIGHT edge (safe-area-inset-right), so content must stay clear of it. */
 main {
   max-width: 720px;
   margin: 0 auto;
-  padding: 16px 16px 48px;
+  padding: 16px max(16px, env(safe-area-inset-right)) 48px max(16px, env(safe-area-inset-left));
 }
 
 /* ---------- Top bar ---------- */
@@ -75,7 +78,7 @@ main {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  padding: calc(8px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
   background: color-mix(in srgb, var(--bg) 85%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -325,7 +328,7 @@ mark.miss { background: var(--bad-soft); box-shadow: inset 0 -2px 0 var(--bad); 
 .match-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .timer { font-variant-numeric: tabular-nums; font-size: 1.4rem; font-weight: 700; }
 .match-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-@media (max-width: 480px) { .match-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 420px) { .match-grid { grid-template-columns: repeat(2, 1fr); } }
 .tile {
   min-height: 92px;
   padding: 10px;
@@ -423,6 +426,55 @@ code { background: var(--surface-2); padding: 1px 6px; border-radius: 6px; font-
   font-weight: 600;
   box-shadow: 0 8px 30px rgba(0, 0, 0, .25);
   z-index: 50;
+}
+
+/* ---------- Layout helpers ----------
+   .split = two parts that stack on phones and sit side by side on wide
+   screens (iPhone Duo open, iPad, PC). */
+.split { display: grid; gap: 12px; margin-top: 14px; }
+.split > * { min-width: 0; }
+.narrow { max-width: 520px; margin: 0 auto; }
+
+/* ---------- iPhone Duo FOLDED (short outer screen, ~466 x 678) ----------
+   Same shape test as Macrocycle: not tall and thin like a normal iPhone,
+   not wider than tall like the open Duo. Squash things vertically. */
+@media (min-aspect-ratio: 3/5) and (max-aspect-ratio: 1/1) and (max-width: 600px) {
+  main { padding-top: 10px; }
+  h2 { margin: 16px 0 8px; }
+  .stats { gap: 8px; }
+  .stat { padding: 8px; }
+  .stat b { font-size: 1.25rem; }
+  .mode { padding: 12px; }
+  .mode .ico { font-size: 1.3rem; }
+  .face { min-height: 190px; padding: 18px 16px; }
+  .face-text { font-size: 1.15rem; }
+  .flip { margin: 10px 0 4px; }
+  .split { margin-top: 10px; gap: 10px; }
+  .tile { min-height: 68px; padding: 8px; font-size: .8rem; }
+  .passage { padding: 14px; line-height: 1.95; }
+  .option { padding: 10px 12px; }
+  .panel { padding: 12px 14px; }
+}
+
+/* ---------- Wide: iPhone Duo OPEN (~890 x 626), iPad, PC ----------
+   Use the extra width: two columns, one each side of the fold. */
+@media (min-width: 760px) {
+  main { max-width: 1080px; padding-top: 20px; }
+  .two-up { grid-template-columns: 1fr 1fr; }
+  .split { grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+  .split.flash-split { grid-template-columns: 3fr 2fr; align-items: center; }
+  .split.wide-left { grid-template-columns: 3fr 2fr; }
+  .split.wide-right { grid-template-columns: 2fr 3fr; }
+  .split > div > .panel:first-child, .split > .panel { margin-bottom: 12px; }
+  .face { min-height: 300px; }
+  .match-grid { grid-template-columns: repeat(4, 1fr); }
+  .stats { max-width: 520px; }
+}
+
+/* Open Duo is wider than tall and not very high: keep the card shorter */
+@media (min-width: 760px) and (max-height: 700px) {
+  .face { min-height: 240px; }
+  .tile { min-height: 76px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

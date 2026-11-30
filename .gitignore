@@ -2,3 +2,6 @@
 .claude/
 # Backups you download contain your cards; keep them out of the public repo
 revise-backup-*.json
+
+# Private revision content (real names + work details). Imported via Backup, never pushed.
+private/

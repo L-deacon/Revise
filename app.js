@@ -231,7 +231,14 @@ function clearTimers() {
   timers = [];
 }
 
-function stripBrackets(text) { return text.replace(/\[([^\]]+)\]/g, "$1"); }
+// In notes, [word] marks a gap. Write \[Test\] for real square brackets
+// (e.g. NUnit attributes). These swap them out of the way and back again.
+function protectEscapes(text) { return text.replace(/\\\[/g, "\u0001").replace(/\\\]/g, "\u0002"); }
+function restoreEscapes(text) { return text.replace(/\u0001/g, "[").replace(/\u0002/g, "]"); }
+
+function stripBrackets(text) {
+  return restoreEscapes(protectEscapes(text).replace(/\[([^\]]+)\]/g, "$1"));
+}
 
 /* ---------------------------------------------------------------------
    Streak (days you studied in a row)
@@ -384,7 +391,7 @@ function renderHome() {
     html += `<div class="empty">No subjects yet. Make one to start adding cards and notes.</div>`;
   }
 
-  html += `<div class="list">`;
+  html += `<div class="list two-up">`;
   db.decks.forEach(d => {
     const due = d.cards.filter(c => isDue(c, now)).length;
     let badge = `<span class="badge">${due} due</span>`;
@@ -539,10 +546,12 @@ function renderCardEditor(deck, cardId) {
   }
 
   app.innerHTML = `
-    <label class="field" for="front">Question / front</label>
-    <textarea id="front" rows="2" placeholder="e.g. What is 3NF?">${esc(front)}</textarea>
-    <label class="field" for="back">Answer / back</label>
-    <textarea id="back" rows="4" placeholder="e.g. No column depends on a non-key column">${esc(back)}</textarea>
+    <div class="split">
+      <div><label class="field" for="front">Question / front</label>
+      <textarea id="front" rows="4" placeholder="e.g. What is 3NF?">${esc(front)}</textarea></div>
+      <div><label class="field" for="back">Answer / back</label>
+      <textarea id="back" rows="4" placeholder="e.g. No column depends on a non-key column">${esc(back)}</textarea></div>
+    </div>
     <p class="help">Tip: press Ctrl + Enter to save.</p>
     <div class="row" style="margin-top:10px">${buttons}</div>`;
 
@@ -691,7 +700,8 @@ function renderNoteEditor(deck, noteId) {
     <label class="field" for="ntext">The answer you want to learn</label>
     <textarea id="ntext" rows="12" placeholder="Paste or type your notes here...">${esc(body)}</textarea>
     <p class="help">Want to choose the gaps yourself? Wrap words in square brackets, like <code>store each [fact] once</code>.
-      No brackets? Fill the gaps picks words for you, different ones every go.</p>
+      No brackets? Fill the gaps picks words for you, different ones every go.
+      Need real square brackets (like <code>\[Test\]</code>)? Put a backslash before each one.</p>
     <div class="row" style="margin-top:10px"><button class="btn primary" id="save">Save</button>${del}</div>`;
 
   $("#save").onclick = () => {
@@ -758,14 +768,14 @@ function backPathFor(deck) {
 
 function finishScreen(deck, emoji, headline, detail) {
   session = null;
-  app.innerHTML = `
+  app.innerHTML = `<div class="narrow">
     <div class="panel center" style="padding:32px 20px">
       <div style="font-size:3rem">${emoji}</div>
       <div class="score-big">${headline}</div>
       <p class="muted">${detail}</p>
     </div>
     <button class="btn primary block" id="again">Go again</button>
-    <a class="btn block" href="#/deck/${deck.id}">Back to ${esc(deck.name)}</a>`;
+    <a class="btn block" href="#/deck/${deck.id}">Back to ${esc(deck.name)}</a></div>`;
   $("#again").onclick = () => render();
 }
 
@@ -777,14 +787,14 @@ function flashStart(deck, cram) {
   if (!cram) { pool = deck.cards.filter(c => isDue(c, now)); }
 
   if (pool.length === 0) {
-    app.innerHTML = `
+    app.innerHTML = `<div class="narrow">
       <div class="panel center" style="padding:32px 20px">
         <div style="font-size:3rem">🎉</div>
         <h2 style="margin-top:8px">All caught up</h2>
         <p class="muted">Nothing's due right now. The app will bring cards back when you're about to forget them.</p>
       </div>
       <button class="btn primary block" id="cram">Practise them all anyway</button>
-      <a class="btn block" href="#/deck/${deck.id}">Back</a>`;
+      <a class="btn block" href="#/deck/${deck.id}">Back</a></div>`;
     $("#cram").onclick = () => flashStart(deck, true);
     return;
   }
@@ -833,14 +843,18 @@ function flashShow() {
 
   app.innerHTML = `
     ${progressBar(s.done, s.total)}
-    <div class="flip" id="flip" role="button" tabindex="0" aria-label="Flip card">
-      <div class="flip-inner">
-        <div class="face front"><div class="face-label">Question</div><div class="face-text">${fmt(q)}</div><div class="hint">Tap to flip</div></div>
-        <div class="face back"><div class="face-label">Answer</div><div class="face-text">${fmt(a)}</div></div>
+    <div class="split flash-split">
+      <div class="flip" id="flip" role="button" tabindex="0" aria-label="Flip card">
+        <div class="flip-inner">
+          <div class="face front"><div class="face-label">Question</div><div class="face-text">${fmt(q)}</div><div class="hint">Tap to flip</div></div>
+          <div class="face back"><div class="face-label">Answer</div><div class="face-text">${fmt(a)}</div></div>
+        </div>
       </div>
-    </div>
-    <div id="controls"><button class="btn primary block" id="show">Show answer</button></div>
-    <label class="toggle"><input type="checkbox" id="rev" ${checked}> Reverse (show the answer side first)</label>`;
+      <div>
+        <div id="controls"><button class="btn primary block" id="show">Show answer</button></div>
+        <label class="toggle"><input type="checkbox" id="rev" ${checked}> Reverse (show the answer side first)</label>
+      </div>
+    </div>`;
 
   $("#flip").onclick = () => {
     if (!s.flipped) { flashFlip(); }
@@ -949,10 +963,14 @@ function writeShow() {
   const card = s.queue[0];
   app.innerHTML = `
     ${progressBar(s.done, s.total)}
-    <div class="panel" style="margin-top:14px"><div class="face-label">Question</div><div class="question">${fmt(card.front)}</div></div>
-    <textarea id="ans" rows="4" placeholder="Type the answer from memory..."></textarea>
-    <button class="btn primary block" id="check">Check</button>
-    <button class="btn ghost block" id="idk">No idea, show me</button>`;
+    <div class="split">
+      <div class="panel"><div class="face-label">Question</div><div class="question">${fmt(card.front)}</div></div>
+      <div>
+        <textarea id="ans" rows="4" placeholder="Type the answer from memory..."></textarea>
+        <button class="btn primary block" id="check">Check</button>
+        <button class="btn ghost block" id="idk">No idea, show me</button>
+      </div>
+    </div>`;
   $("#ans").focus();
   $("#check").onclick = () => writeCheck($("#ans").value);
   $("#idk").onclick = () => writeCheck("");
@@ -993,12 +1011,18 @@ function writeCheck(given) {
 
   app.innerHTML = `
     ${progressBar(s.done, s.total)}
-    <div class="panel" style="margin-top:14px"><div class="face-label">Question</div><div class="question">${fmt(card.front)}</div></div>
-    <div class="verdict ${cls}">${msg}</div>
-    ${yourAnswer}
-    <div class="panel"><div class="face-label">Answer</div><div>${highlightAnswer(card.back, given)}</div>
-      <p class="help">Green = key words you got. Red = ones you missed.</p></div>
-    <div class="row">${buttons}</div>`;
+    <div class="split">
+      <div>
+        <div class="panel"><div class="face-label">Question</div><div class="question">${fmt(card.front)}</div></div>
+        <div class="verdict ${cls}">${msg}</div>
+        ${yourAnswer}
+      </div>
+      <div>
+        <div class="panel"><div class="face-label">Answer</div><div>${highlightAnswer(card.back, given)}</div>
+          <p class="help">Green = key words you got. Red = ones you missed.</p></div>
+        <div class="row">${buttons}</div>
+      </div>
+    </div>`;
 
   let moved = false;
   const next = (gotIt) => {
@@ -1056,10 +1080,12 @@ function quizShow() {
 
   app.innerHTML = `
     ${progressBar(s.i, s.qs.length)}
-    <div class="panel" style="margin-top:14px"><div class="face-label">Question</div><div class="question">${fmt(card.front)}</div></div>
-    <div class="options">` + options.map((o, n) =>
-      `<button class="option" data-id="${o.id}"><span class="num">${n + 1}</span><span>${fmt(o.back)}</span></button>`
-    ).join("") + `</div><div id="next"></div>`;
+    <div class="split">
+      <div class="panel"><div class="face-label">Question</div><div class="question">${fmt(card.front)}</div></div>
+      <div><div class="options">` + options.map((o, n) =>
+        `<button class="option" data-id="${o.id}"><span class="num">${n + 1}</span><span>${fmt(o.back)}</span></button>`
+      ).join("") + `</div><div id="next"></div></div>
+    </div>`;
 
   const pick = (btn) => {
     if (s.answered) { return; }
@@ -1188,18 +1214,20 @@ function matchDone() {
 /* ---------- 5. Fill the gaps ---------- */
 
 // Returns pieces like [{text:"The "}, {gap:"key"}, {text:", the whole "} ...]
-function buildGaps(text, density) {
+function buildGaps(rawText, density) {
   const parts = [];
-  if (/\[[^\]]+\]/.test(text)) {
-    text.split(/\[([^\]]+)\]/).forEach((bit, i) => {
+  const safe = protectEscapes(rawText);
+  if (/\[[^\]]+\]/.test(safe)) {
+    safe.split(/\[([^\]]+)\]/).forEach((bit, i) => {
       if (i % 2 === 1) {
-        parts.push({ gap: bit });
+        parts.push({ gap: restoreEscapes(bit) });
       } else if (bit) {
-        parts.push({ text: bit });
+        parts.push({ text: restoreEscapes(bit) });
       }
     });
     return { parts: parts, auto: false };
   }
+  const text = restoreEscapes(safe);
 
   const tokens = text.split(/([A-Za-zÀ-ÿ0-9’'-]+)/);
   const eligible = [];
@@ -1264,14 +1292,18 @@ function gapsStart(deck, note) {
 
   app.innerHTML = `
     <h2 style="margin-top:4px">${esc(note.title)}</h2>
-    ${densityPicker}
-    <div class="passage">${passage}</div>
-    <div id="result"></div>
-    <div class="row" style="margin-top:12px">
-      <button class="btn" id="hint">💡 First letters</button>
-      ${newGaps}
-    </div>
-    <button class="btn primary block" id="check">Check answers</button>`;
+    <div class="split wide-left">
+      <div class="passage">${passage}</div>
+      <div>
+        ${densityPicker}
+        <div id="result"></div>
+        <div class="row">
+          <button class="btn" id="hint">💡 First letters</button>
+          ${newGaps}
+        </div>
+        <button class="btn primary block" id="check">Check answers</button>
+      </div>
+    </div>`;
 
   const inputs = $all(".gap");
   if (inputs.length > 0) { inputs[0].focus(); }
@@ -1335,7 +1367,7 @@ function gapsCheck() {
   } else if (pct >= 50) {
     cls = "close";
   }
-  $("#result").innerHTML = `<div class="verdict ${cls}" style="margin-top:12px">${right} / ${total} gaps (${pct}%)</div>`;
+  $("#result").innerHTML = `<div class="verdict ${cls}">${right} / ${total} gaps (${pct}%)</div>`;
   let label = "Try again";
   if (s.auto) { label = "Go again with new gaps"; }
   $("#check").textContent = label;
@@ -1372,16 +1404,20 @@ function lettersShow() {
 
   app.innerHTML = `
     <h2 style="margin-top:4px">${esc(s.note.title)}</h2>
-    <div class="seg" id="levels">` + levels.map(l => {
-      let on = "";
-      if (l[0] === s.level) { on = "on"; }
-      return `<button class="${on}" data-l="${l[0]}">${l[1]}</button>`;
-    }).join("") + `</div>
-    <div class="passage">${passage}</div>
-    <p class="help">${tip}</p>
-    <div class="row" style="margin-top:12px">
-      <button class="btn" id="showAll">Show all</button>
-      <button class="btn" id="hideAll">Hide all</button>
+    <div class="split wide-left">
+      <div class="passage">${passage}</div>
+      <div>
+        <div class="seg" id="levels">` + levels.map(l => {
+          let on = "";
+          if (l[0] === s.level) { on = "on"; }
+          return `<button class="${on}" data-l="${l[0]}">${l[1]}</button>`;
+        }).join("") + `</div>
+        <p class="help">${tip}</p>
+        <div class="row" style="margin-top:12px">
+          <button class="btn" id="showAll">Show all</button>
+          <button class="btn" id="hideAll">Hide all</button>
+        </div>
+      </div>
     </div>`;
 
   $all("#levels button").forEach(b => {
@@ -1418,12 +1454,18 @@ function blurtStart(deck, note) {
   if (typeof note.lastBlurt === "number") { last = ` Last time you got <b>${note.lastBlurt}%</b>.`; }
 
   app.innerHTML = `
-    <div class="panel"><div class="face-label">Write everything you know about</div>
-      <div class="question">${esc(note.title)}</div></div>
-    <p class="muted small">No peeking. Spelling and order don't matter, just get it all down.${last}</p>
-    <div class="match-head"><span class="muted small">Time</span><span class="timer" id="timer">0:00</span></div>
-    <textarea id="blurt" rows="10" placeholder="Brain dump time..."></textarea>
-    <button class="btn primary block" id="done">Done, show me what I missed</button>`;
+    <div class="split">
+      <div>
+        <div class="panel"><div class="face-label">Write everything you know about</div>
+          <div class="question">${esc(note.title)}</div></div>
+        <p class="muted small">No peeking. Spelling and order don't matter, just get it all down.${last}</p>
+        <div class="match-head"><span class="muted small">Time</span><span class="timer" id="timer">0:00</span></div>
+      </div>
+      <div>
+        <textarea id="blurt" rows="10" placeholder="Brain dump time..."></textarea>
+        <button class="btn primary block" id="done">Done, show me what I missed</button>
+      </div>
+    </div>`;
   $("#blurt").focus();
 
   timers.push(setInterval(() => {
@@ -1479,16 +1521,20 @@ function blurtResult(given) {
   }
 
   app.innerHTML = `
-    <div class="panel center">
-      <div style="font-size:2.4rem">${emoji}</div>
-      <div class="score-big">${pct}%</div>
-      <p class="muted">You covered ${hits} of ${want.size} key words. ${msg}</p>
-    </div>
-    <div class="passage">${highlightAnswer(text, given)}</div>
-    ${chips}
-    <button class="btn primary block" id="again">Blurt again</button>
-    <a class="btn block" href="#/deck/${s.deck.id}/study/letters/${s.note.id}">Practise with First letters</a>
-    <a class="btn ghost block" href="#/deck/${s.deck.id}">Back to ${esc(s.deck.name)}</a>`;
+    <div class="split wide-right">
+      <div>
+        <div class="panel center">
+          <div style="font-size:2.4rem">${emoji}</div>
+          <div class="score-big">${pct}%</div>
+          <p class="muted">You covered ${hits} of ${want.size} key words. ${msg}</p>
+        </div>
+        ${chips}
+        <button class="btn primary block" id="again">Blurt again</button>
+        <a class="btn block" href="#/deck/${s.deck.id}/study/letters/${s.note.id}">Practise with First letters</a>
+        <a class="btn ghost block" href="#/deck/${s.deck.id}">Back to ${esc(s.deck.name)}</a>
+      </div>
+      <div class="passage">${highlightAnswer(text, given)}</div>
+    </div>`;
   $("#again").onclick = () => render();
 }
 
