@@ -3,7 +3,7 @@
 // copy when offline. So when you push an update to GitHub, your phone gets it
 // the next time it opens with signal (no stale old version stuck forever).
 
-const CACHE = "revise-v2";
+const CACHE = "revise-v4";
 const FILES = [
   "./",
   "./index.html",

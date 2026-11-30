@@ -40,6 +40,8 @@ function upgradeDb(data) {
   if (!data.stats) { data.stats = { days: [], reviews: 0, lastBackup: 0 }; }
   if (!Array.isArray(data.stats.days)) { data.stats.days = []; }
   if (!data.settings) { data.settings = { reverse: false, density: 0.3 }; }
+  if (typeof data.settings.goal !== "number") { data.settings.goal = 150; }
+  if (typeof data.settings.confidence !== "boolean") { data.settings.confidence = true; }
   data.decks.forEach(d => {
     if (!Array.isArray(d.cards)) { d.cards = []; }
     if (!Array.isArray(d.notes)) { d.notes = []; }
@@ -218,7 +220,41 @@ function setHeader(title, backPath) {
   }
 }
 
-function findDeck(id) { return db.decks.find(d => d.id === id); }
+/* "All subjects": a pretend subject built on the fly from every ticked
+   subject's cards and notes. The cards are the SAME objects as in their
+   real subjects, so ratings and scores save back to where they live. */
+const ALL_ID = "all";
+
+function mixDeck() {
+  const excluded = new Set(db.settings.mixExclude || []);
+  const sources = db.decks.filter(d => !excluded.has(d.id));
+  const deck = {
+    id: ALL_ID,
+    name: "All subjects",
+    virtual: true,
+    sources: sources,
+    cards: [],
+    notes: [],
+    bestMatch: db.stats.bestMatchAll
+  };
+  sources.forEach(d => {
+    deck.cards = deck.cards.concat(d.cards);
+    deck.notes = deck.notes.concat(d.notes);
+  });
+  return deck;
+}
+
+function findDeck(id) {
+  if (id === ALL_ID) { return mixDeck(); }
+  return db.decks.find(d => d.id === id);
+}
+
+// Which real subject a note belongs to (shown in the note list when mixing)
+function subjectOfNote(note) {
+  const d = db.decks.find(x => x.notes.includes(note));
+  if (d) { return d.name; }
+  return "";
+}
 
 function progressBar(done, total) {
   let pct = 0;
@@ -255,7 +291,14 @@ function markStudied() {
     db.stats.days = db.stats.days.slice(-400);
   }
   db.stats.reviews = (db.stats.reviews || 0) + 1;
+  if (!db.stats.today || db.stats.today.day !== k) { db.stats.today = { day: k, count: 0 }; }
+  db.stats.today.count++;
   saveDb();
+}
+
+function reviewsToday() {
+  if (db.stats.today && db.stats.today.day === dayKey()) { return db.stats.today.count; }
+  return 0;
 }
 
 function currentStreak() {
@@ -279,8 +322,31 @@ function isDue(card, now) {
   return card.due <= now;
 }
 
+const MINUTE_IN_DAYS = 1 / 1440;
+
+// Cram day: with only a day to go, "come back in 3 days" is useless.
+// Space cards out over minutes and hours instead, so each one comes back
+// several times today (spaced retrieval inside one day).
+function cramIntervalDays(card, rating) {
+  let base = 10 * MINUTE_IN_DAYS;
+  let mult = 2.5;
+  if (rating === 1) {
+    base = 4 * MINUTE_IN_DAYS;
+    mult = 1.5;
+  }
+  if (rating === 3) {
+    base = 30 * MINUTE_IN_DAYS;
+    mult = 4;
+  }
+  const interval = card.interval || 0;
+  // first time today (or coming off the normal days-long schedule)
+  if (!card.reps || interval <= 0 || interval >= 1) { return base; }
+  return Math.min(0.5, Math.max(base, interval * mult));   // never more than 12 hours
+}
+
 function nextIntervalDays(card, rating) {
   if (rating === 0) { return 0; }
+  if (db.settings.cramDay) { return cramIntervalDays(card, rating); }
   const ease = card.ease || 2.5;
   const interval = card.interval || 0;
   if (!card.reps) {
@@ -315,7 +381,9 @@ function schedule(card, rating) {
 
 function intervalLabel(days) {
   if (days === 0) { return "<1m"; }
-  if (days < 30) { return days + "d"; }
+  if (days < 1 / 24) { return Math.max(1, Math.round(days * 1440)) + "m"; }
+  if (days < 1) { return Math.round(days * 24) + "h"; }
+  if (days < 30) { return Math.round(days) + "d"; }
   if (days < 365) { return Math.round(days / 30) + "mo"; }
   return (days / 365).toFixed(1) + "y";
 }
@@ -323,6 +391,7 @@ function intervalLabel(days) {
 function dueText(card, now) {
   if (!card.reps && !card.due) { return "new"; }
   if (isDue(card, now)) { return "due now"; }
+  if (card.due - now < DAY) { return "due in " + intervalLabel((card.due - now) / DAY); }
   const days = Math.ceil((card.due - now) / DAY);
   if (days <= 1) { return "due tomorrow"; }
   return "due in " + days + " days";
@@ -348,6 +417,8 @@ function render() {
     if (!deck) { go("/"); return; }
     const page = p[2];
     if (!page) { renderDeck(deck); return; }
+    // the mix has nothing of its own to edit, only study pages
+    if (deck.virtual && page !== "pick" && page !== "study") { go("/deck/" + ALL_ID); return; }
     if (page === "cards") { renderCards(deck); return; }
     if (page === "card") { renderCardEditor(deck, p[3]); return; }
     if (page === "bulk") { renderBulk(deck); return; }
@@ -387,8 +458,20 @@ function renderHome() {
     html += `<div class="streak"><span style="font-size:1.8rem">🔥</span><div><b>${plural(streak, "day")}</b><div class="small">${msg}</div></div></div>`;
   }
 
+  html += planHtml();
+
   if (db.decks.length === 0) {
     html += `<div class="empty">No subjects yet. Make one to start adding cards and notes.</div>`;
+  }
+
+  if (db.decks.length > 1) {
+    const mix = mixDeck();
+    const mixDue = mix.cards.filter(c => isDue(c, now)).length;
+    let mixBadge = `<span class="badge">${mixDue} due</span>`;
+    if (mixDue === 0) { mixBadge = `<span class="badge done">✓ done</span>`; }
+    let mixInfo = `${plural(mix.sources.length, "subject")} · ${plural(mix.cards.length, "card")} · ${plural(mix.notes.length, "note")}`;
+    html += `<a class="deck-row mix-row" href="#/deck/${ALL_ID}" style="margin-bottom:10px">
+      <div><div class="deck-name">🔀 All subjects</div><div class="muted small">${mixInfo}</div></div>${mixBadge}</a>`;
   }
 
   html += `<div class="list two-up">`;
@@ -405,6 +488,7 @@ function renderHome() {
   html += `</div><button class="btn primary block" id="newDeck">+ New subject</button>`;
 
   app.innerHTML = html;
+  wirePlan();
   $("#newDeck").onclick = () => {
     const name = prompt("Name your new subject (e.g. AM2, Databases, Testing)");
     if (name && name.trim()) {
@@ -420,6 +504,8 @@ function renderHome() {
    Subject (deck) page: pick how to revise
    --------------------------------------------------------------------- */
 const MODES = [
+  { id: "interview", icon: "🎤", name: "Mock interview", desc: "Random question, answer OUT LOUD against the clock (60-90s), then check.", needs: "either", min: 1 },
+  { id: "explain", icon: "🗣️", name: "Explain it simply", desc: "Explain a term to a receptionist who's never coded. Flags your jargon.", needs: "cards", min: 1, section: "exam" },
   { id: "flash", icon: "🃏", name: "Flashcards", desc: "Flip, rate yourself. Tricky ones come back sooner.", needs: "cards", min: 1 },
   { id: "write", icon: "✍️", name: "Write it", desc: "See the question, type the answer from memory.", needs: "cards", min: 1 },
   { id: "quiz", icon: "🅰️", name: "Multiple choice", desc: "Pick the right answer out of four.", needs: "cards", min: 2 },
@@ -436,12 +522,18 @@ function modeTile(deck, m) {
     have = deck.notes.length;
     what = "note";
   }
+  if (m.needs === "either") {
+    have = deck.cards.length + deck.notes.length;
+    what = "card or note";
+  }
   if (have < m.min) {
     return `<div class="mode disabled"><span class="ico">${m.icon}</span><span class="name">${m.name}</span>
       <span class="desc">Add ${plural(m.min - have, what)} first.</span></div>`;
   }
   let href = `#/deck/${deck.id}/study/${m.id}`;
   if (m.needs === "notes" && deck.notes.length > 1) { href = `#/deck/${deck.id}/pick/${m.id}`; }
+  // Fill the gaps goes straight to a random note (you can still choose one from inside)
+  if (m.id === "gaps" && deck.notes.length > 1) { href = `#/deck/${deck.id}/study/gaps/random`; }
   if (m.needs === "notes" && deck.notes.length === 1) { href = `#/deck/${deck.id}/study/${m.id}/${deck.notes[0].id}`; }
   return `<a class="mode" href="${href}"><span class="ico">${m.icon}</span><span class="name">${m.name}</span><span class="desc">${m.desc}</span></a>`;
 }
@@ -457,11 +549,18 @@ function renderDeck(deck) {
     <div class="stat"><b>${deck.notes.length}</b><span>notes</span></div>
   </div>`;
 
-  html += `<h2>Short answers <span class="muted small">(cards)</span></h2><div class="modes">`;
-  MODES.filter(m => m.needs === "cards").forEach(m => { html += modeTile(deck, m); });
+  html += `<h2>Exam practice <span class="muted small">(say it out loud)</span></h2><div class="modes">`;
+  MODES.filter(m => m.needs === "either" || m.section === "exam").forEach(m => { html += modeTile(deck, m); });
+  html += `</div><h2>Short answers <span class="muted small">(cards)</span></h2><div class="modes">`;
+  MODES.filter(m => m.needs === "cards" && m.section !== "exam").forEach(m => { html += modeTile(deck, m); });
   html += `</div><h2>Long answers <span class="muted small">(notes)</span></h2><div class="modes">`;
   MODES.filter(m => m.needs === "notes").forEach(m => { html += modeTile(deck, m); });
   html += `</div>`;
+
+  if (deck.virtual) {
+    renderMixPicker(html);
+    return;
+  }
 
   html += `<h2>Your stuff</h2>
     <div class="row">
@@ -535,9 +634,11 @@ function renderCardEditor(deck, cardId) {
 
   let front = "";
   let back = "";
+  let hook = "";
   if (card) {
     front = card.front;
     back = card.back;
+    hook = card.hook || "";
   }
 
   let buttons = `<button class="btn primary" id="save">Save</button><button class="btn" id="saveMore">Save + add another</button>`;
@@ -552,6 +653,8 @@ function renderCardEditor(deck, cardId) {
       <div><label class="field" for="back">Answer / back</label>
       <textarea id="back" rows="4" placeholder="e.g. No column depends on a non-key column">${esc(back)}</textarea></div>
     </div>
+    <label class="field" for="hook">🔗 Memory hook <span class="muted small">(optional: a mnemonic, picture or Pearl example, shown after you answer)</span></label>
+    <textarea id="hook" rows="2" placeholder="e.g. The key, the whole key and nothing but the key">${esc(hook)}</textarea>
     <p class="help">Tip: press Ctrl + Enter to save.</p>
     <div class="row" style="margin-top:10px">${buttons}</div>`;
 
@@ -564,6 +667,7 @@ function renderCardEditor(deck, cardId) {
       toast("Fill in both sides first 👀");
       return;
     }
+    const h = $("#hook").value.trim();
     if (isNew) {
       card = { id: uid(), front: f, back: b, updated: Date.now() };
       deck.cards.push(card);
@@ -572,12 +676,18 @@ function renderCardEditor(deck, cardId) {
       card.back = b;
       card.updated = Date.now();
     }
+    if (h) {
+      card.hook = h;
+    } else {
+      delete card.hook;
+    }
     saveDb();
     if (addAnother) {
       toast("Saved. Next one!");
       card = null;
       $("#front").value = "";
       $("#back").value = "";
+      $("#hook").value = "";
       $("#front").focus();
     } else {
       go("/deck/" + deck.id + "/cards");
@@ -734,16 +844,65 @@ function renderNoteEditor(deck, noteId) {
   $("#ntitle").focus();
 }
 
+// The "All subjects" page: stats + modes (already in html), then tick boxes
+function renderMixPicker(html) {
+  const excluded = new Set(db.settings.mixExclude || []);
+  html += `<h2>Subjects in the mix</h2><div class="panel">` + db.decks.map(d => {
+    let checked = "checked";
+    if (excluded.has(d.id)) { checked = ""; }
+    return `<label class="toggle" style="margin:6px 0;color:var(--text)">
+      <input type="checkbox" data-deck="${d.id}" ${checked}> ${esc(d.name)}
+      <span class="muted small">(${d.cards.length} · ${d.notes.length})</span></label>`;
+  }).join("") + `</div>
+    <div class="row"><button class="btn" id="mixAll">Tick all</button><button class="btn" id="mixNone">Untick all</button></div>`;
+  app.innerHTML = html;
+
+  const saveMix = () => {
+    db.settings.mixExclude = $all("[data-deck]").filter(b => !b.checked).map(b => b.dataset.deck);
+    saveDb();
+    render();
+  };
+  $all("[data-deck]").forEach(b => { b.onchange = saveMix; });
+  $("#mixAll").onclick = () => {
+    $all("[data-deck]").forEach(b => { b.checked = true; });
+    saveMix();
+  };
+  $("#mixNone").onclick = () => {
+    $all("[data-deck]").forEach(b => { b.checked = false; });
+    saveMix();
+  };
+}
+
 function renderNotePicker(deck, mode) {
   const m = MODES.find(x => x.id === mode);
   if (!m) { go("/deck/" + deck.id); return; }
   setHeader(m.name + " · pick a note", "/deck/" + deck.id);
-  app.innerHTML = `<div class="list">` + deck.notes.map(n => {
-    let extra = "";
-    if (typeof n.lastBlurt === "number") { extra = `<span class="badge">last blurt ${n.lastBlurt}%</span>`; }
-    return `<a class="item-row" href="#/deck/${deck.id}/study/${mode}/${n.id}">
-      <div><div class="front">${esc(n.title)}</div><div class="back">${esc(stripBrackets(n.text))}</div></div>${extra}</a>`;
-  }).join("") + `</div>`;
+  app.innerHTML = `<button class="btn primary block" id="random" style="margin:0 0 14px">🎲 Surprise me (random note)</button>
+    <input type="search" id="search" placeholder="Search notes..." style="margin-bottom:14px">
+    <div class="list" id="noteList"></div>`;
+
+  const draw = () => {
+    const q = norm($("#search").value);
+    const list = deck.notes.filter(n => !q || norm(n.title + " " + n.text).includes(q));
+    if (list.length === 0) {
+      $("#noteList").innerHTML = `<div class="empty">Nothing matches that search.</div>`;
+      return;
+    }
+    $("#noteList").innerHTML = list.map(n => {
+      let extra = "";
+      if (typeof n.lastBlurt === "number") { extra = `<span class="badge">last blurt ${n.lastBlurt}%</span>`; }
+      let subject = "";
+      if (deck.virtual) { subject = `<div class="muted small">${esc(subjectOfNote(n))}</div>`; }
+      return `<a class="item-row" href="#/deck/${deck.id}/study/${mode}/${n.id}">
+        <div>${subject}<div class="front">${esc(n.title)}</div><div class="back">${esc(stripBrackets(n.text))}</div></div>${extra}</a>`;
+    }).join("");
+  };
+  $("#search").addEventListener("input", draw);
+  $("#random").onclick = () => {
+    const pick = deck.notes[Math.floor(Math.random() * deck.notes.length)];
+    go(`/deck/${deck.id}/study/${mode}/${pick.id}`);
+  };
+  draw();
 }
 
 /* ---------------------------------------------------------------------
@@ -754,7 +913,10 @@ function startStudy(deck, mode, noteId) {
   if (mode === "write") { writeStart(deck); return; }
   if (mode === "quiz") { quizStart(deck); return; }
   if (mode === "match") { matchStart(deck); return; }
-  const note = deck.notes.find(n => n.id === noteId);
+  if (mode === "interview") { interviewStart(deck); return; }
+  if (mode === "explain") { explainStart(deck); return; }
+  let note = deck.notes.find(n => n.id === noteId);
+  if (noteId === "random") { note = randomNote(deck); }
   if (!note) { go("/deck/" + deck.id); return; }
   if (mode === "gaps") { gapsStart(deck, note); return; }
   if (mode === "letters") { lettersStart(deck, note); return; }
@@ -777,6 +939,314 @@ function finishScreen(deck, emoji, headline, detail) {
     <button class="btn primary block" id="again">Go again</button>
     <a class="btn block" href="#/deck/${deck.id}">Back to ${esc(deck.name)}</a></div>`;
   $("#again").onclick = () => render();
+}
+
+/* ---------- Memory hooks (shown after you answer) ---------- */
+function hookHtml(card) {
+  if (!card || !card.hook) { return ""; }
+  return `<div class="hook"><span class="hook-label">🔗 Memory hook</span>${fmt(card.hook)}</div>`;
+}
+
+// The cue card whose front matches a note's title (from any subject)
+function findCueCard(title) {
+  for (const d of db.decks) {
+    const c = d.cards.find(x => x.front === title);
+    if (c) { return c; }
+  }
+  return null;
+}
+
+// AM2 distinction triggers. Only shows when the question matches.
+function distinctionHint(question) {
+  const t = question.toLowerCase();
+  if (/communicat|stakeholder|less technical|non-technical/.test(t)) {
+    return "🎯 Distinction trigger (D1): compare and contrast the methods. No winner needed.";
+  }
+  if (/reus|design pattern|component/.test(t)) {
+    return "🎯 Distinction trigger (D2): evaluate the options and recommend one. Pick a winner.";
+  }
+  if (/test framework|frameworks|nunit|jasmine|which is better/.test(t)) {
+    return "🎯 Distinction trigger (D3): evaluate, pick a winner, justify it.";
+  }
+  return "";
+}
+
+function clockText(secs) {
+  return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+}
+
+/* ---------- Mock interview: answer out loud against the clock ----------
+   Saying it out loud (the "production effect") sticks better than reading,
+   and it's exactly what the real interview is. */
+const INTERVIEW_ROUND = 10;
+
+function interviewStart(deck) {
+  setHeader("Mock interview", backPathFor(deck));
+  let items = deck.notes.map(n => ({ q: n.title, answer: stripBrackets(n.text), note: n, cue: findCueCard(n.title) }));
+  if (items.length === 0) {
+    items = deck.cards.map(c => ({ q: c.front, answer: c.back, note: null, cue: c }));
+  }
+  const queue = shuffle(items).slice(0, INTERVIEW_ROUND);
+  session = { deck: deck, queue: queue, total: queue.length, done: 0, scores: [], times: [], retried: new Set() };
+  interviewAsk();
+}
+
+function interviewAsk() {
+  const s = session;
+  clearTimers();
+  if (s.queue.length === 0) {
+    interviewFinish();
+    return;
+  }
+  const item = s.queue[0];
+  let hint = "";
+  if (distinctionHint(item.q)) { hint = `<div class="verdict close">${distinctionHint(item.q)}</div>`; }
+
+  app.innerHTML = `
+    ${progressBar(s.done, s.total)}
+    <div class="narrow" style="margin-top:14px">
+      <div class="panel"><div class="face-label">The assessor asks…</div><div class="question big">${fmt(item.q)}</div></div>
+      ${hint}
+      <div class="panel talk">
+        <div class="talk-time" id="talkTime">0:00</div>
+        <div class="bar talk-bar"><i id="talkBar" style="width:0%"></i></div>
+        <div class="help center" id="talkTip">Answer → why → my example → stop. Aim for 60-90 seconds, OUT LOUD.</div>
+      </div>
+      <button class="btn primary block" id="go">▶ Start talking</button>
+      <button class="btn ghost block" id="skip">Skip this one</button>
+    </div>`;
+
+  let started = 0;
+  const done = () => {
+    const secs = Math.round((Date.now() - started) / 1000);
+    interviewReveal(secs);
+  };
+  const start = () => {
+    started = Date.now();
+    $("#go").textContent = "⏹ Done talking";
+    $("#go").onclick = done;
+    timers.push(setInterval(() => {
+      const secs = Math.floor((Date.now() - started) / 1000);
+      const bar = $("#talkBar");
+      if (!bar) { return; }
+      $("#talkTime").textContent = clockText(secs);
+      bar.style.width = Math.min(100, (secs / 90) * 100) + "%";
+      let zone = "warm";
+      let tip = "Keep going: what you did and why.";
+      if (secs >= 30) { tip = "Now give a real example from your work."; }
+      if (secs >= 60) {
+        zone = "sweet";
+        tip = "Sweet spot ✅ Wrap up when you're ready.";
+      }
+      if (secs >= 90) {
+        zone = "over";
+        tip = "Wrap it up 🛑 Stop and let them dig in.";
+      }
+      bar.className = zone;
+      $("#talkTip").textContent = tip;
+    }, 250));
+  };
+  $("#go").onclick = start;
+  $("#skip").onclick = () => {
+    s.queue.shift();
+    s.done++;
+    interviewAsk();
+  };
+  session.onKey = e => {
+    if (e.key === " " && !isTyping(e)) {
+      e.preventDefault();
+      $("#go").click();
+    }
+  };
+}
+
+function interviewReveal(secs) {
+  const s = session;
+  clearTimers();
+  const item = s.queue[0];
+  s.times.push(secs);
+
+  let lengthMsg = "Good length 👌";
+  let cls = "good";
+  if (secs < 45) {
+    lengthMsg = "A bit short. Add the why and a real example.";
+    cls = "close";
+  }
+  if (secs > 100) {
+    lengthMsg = "Too long. The assessor would cut in. Answer, why, example, stop.";
+    cls = "close";
+  }
+
+  let cue = "";
+  if (item.cue) {
+    cue = `<div class="panel"><div class="face-label">Your cue points</div><div>${fmt(item.cue.back)}</div>${hookHtml(item.cue)}</div>`;
+  }
+  let full = "";
+  if (item.note) {
+    // open straight away when there are no cue points to look at instead
+    let openAttr = "open";
+    if (item.cue) { openAttr = ""; }
+    full = `<details class="panel" ${openAttr}><summary><b>Your full answer</b></summary><div style="margin-top:8px">${fmt(item.answer)}</div></details>`;
+  } else if (!item.cue) {
+    full = `<div class="panel"><div class="face-label">Answer</div><div>${fmt(item.answer)}</div></div>`;
+  }
+
+  app.innerHTML = `
+    ${progressBar(s.done, s.total)}
+    <div class="split">
+      <div>
+        <div class="panel"><div class="face-label">Question</div><div class="question">${fmt(item.q)}</div></div>
+        <div class="verdict ${cls}">You talked for ${clockText(secs)}. ${lengthMsg}</div>
+        <p class="help">Did you hit your cue points? Be honest, it only helps you.</p>
+        <div class="options" style="margin-top:4px">
+          <button class="option" data-score="3"><span class="num">😎</span><span><b>Nailed it</b><br><span class="muted small">Hit the points, gave an example</span></span></button>
+          <button class="option" data-score="2"><span class="num">🙂</span><span><b>Most of it</b><br><span class="muted small">Missed a point or two</span></span></button>
+          <button class="option" data-score="1"><span class="num">😬</span><span><b>Missed loads</b><br><span class="muted small">It'll come back round this session</span></span></button>
+        </div>
+      </div>
+      <div>${cue}${full}</div>
+    </div>`;
+
+  $all("[data-score]").forEach(b => {
+    b.onclick = () => {
+      const score = Number(b.dataset.score);
+      s.queue.shift();
+      markStudied();
+      if (item.note) {
+        item.note.interview = { score: score, secs: secs, at: Date.now() };
+        saveDb();
+      }
+      if (score === 1 && !s.retried.has(item.q)) {
+        s.retried.add(item.q);
+        s.queue.push(item);   // another go at the end
+      } else {
+        s.scores.push(score);
+        s.done++;
+      }
+      interviewAsk();
+    };
+  });
+  session.onKey = e => {
+    if (["1", "2", "3"].includes(e.key)) {
+      const btn = $(`[data-score="${4 - Number(e.key)}"]`);
+      if (btn) { btn.click(); }
+    }
+  };
+}
+
+function interviewFinish() {
+  const s = session;
+  const nailed = s.scores.filter(x => x === 3).length;
+  const most = s.scores.filter(x => x === 2).length;
+  const missed = s.scores.filter(x => x === 1).length;
+  let avg = 0;
+  if (s.times.length > 0) { avg = Math.round(s.times.reduce((a, b) => a + b, 0) / s.times.length); }
+  let emoji = "💪";
+  if (nailed >= s.total * 0.7) { emoji = "🏆"; }
+  finishScreen(s.deck, emoji, `${nailed} / ${s.total} nailed`,
+    `${most} mostly there, ${missed} still shaky. Average answer: ${clockText(avg)} (aim for 1:00-1:30).`);
+}
+
+/* ---------- Explain it simply (the Feynman technique) ----------
+   If you can explain it to someone with no tech background, you
+   really know it. Also trains the "less technical people" answer. */
+const JARGON = new Set(("api apis database databases sql schema server servers client query queries function functions " +
+  "method methods class classes object objects variable variables parameter parameters parameterised framework " +
+  "frameworks algorithm algorithms backend frontend deploy deployed deployment repository repo branch branches merge " +
+  "merged commit commits pipeline migration migrations orm linq ui ux json http https interface interfaces instance " +
+  "instances null boolean integer compile compiler runtime debug debugger syntax cache caching encryption encrypted " +
+  "hash hashed hashing token tokens authentication authorisation authorization mvvm xaml wpf nunit xunit regression " +
+  "iteration sprint backlog stakeholder stakeholders scalability scalable latency config configuration dependency " +
+  "dependencies refactor refactoring polymorphism inheritance encapsulation abstraction normalisation normalised " +
+  "relational nosql crud index indexes async asynchronous synchronous viewmodel codebase").split(" "));
+
+function explainStart(deck) {
+  setHeader("Explain it simply", backPathFor(deck));
+  const queue = shuffle(deck.cards).slice(0, 10);
+  session = { deck: deck, queue: queue, total: queue.length, done: 0, good: 0, retried: new Set() };
+  explainAsk();
+}
+
+function explainAsk() {
+  const s = session;
+  if (s.queue.length === 0) {
+    finishScreen(s.deck, "🗣️", `${s.good} / ${s.total}`, "explained in plain English. That's your D1 communication answer getting stronger too.");
+    return;
+  }
+  const card = s.queue[0];
+  app.innerHTML = `
+    ${progressBar(s.done, s.total)}
+    <div class="split">
+      <div class="panel">
+        <div class="face-label">Explain this to a receptionist who's never coded</div>
+        <div class="question big">${fmt(card.front)}</div>
+        <p class="help">2-3 sentences, no jargon. Use an everyday comparison and say why it matters.</p>
+      </div>
+      <div>
+        <textarea id="explain" rows="5" placeholder="Say it out loud, or type it here so I can check your jargon..."></textarea>
+        <button class="btn primary block" id="reveal">Show the real answer</button>
+      </div>
+    </div>`;
+  $("#reveal").onclick = () => explainReveal($("#explain").value);
+}
+
+function explainReveal(given) {
+  const s = session;
+  const card = s.queue[0];
+  let feedback = "";
+  if (given.trim()) {
+    const words = norm(given).split(" ").filter(Boolean);
+    const jargon = Array.from(new Set(words.filter(w => JARGON.has(w))));
+    let jargonHtml = `<div class="verdict good">✅ No jargon. Receptionist-approved.</div>`;
+    if (jargon.length > 0) {
+      jargonHtml = `<div class="verdict close">Jargon spotted. Could you swap these for everyday words?
+        <div class="chips">${jargon.map(w => `<span class="chip">${esc(w)}</span>`).join("")}</div></div>`;
+    }
+    const lower = given.toLowerCase();
+    const checks = [
+      [words.length <= 60, `Short and sweet (${words.length} words)`],
+      [/\blike\b|imagine|as if|similar to|think of|same as/.test(lower), "Used an everyday comparison"],
+      [/\bso\b|so that|which means|\bmeans\b|because/.test(lower), "Said why it matters"]
+    ];
+    feedback = jargonHtml + `<div class="panel">` + checks.map(c => {
+      let mark = "⬜";
+      if (c[0]) { mark = "✅"; }
+      return `<div>${mark} ${c[1]}</div>`;
+    }).join("") + `</div>`;
+  }
+
+  app.innerHTML = `
+    ${progressBar(s.done, s.total)}
+    <div class="split">
+      <div>
+        <div class="panel"><div class="face-label">Explain</div><div class="question">${fmt(card.front)}</div></div>
+        ${feedback}
+      </div>
+      <div>
+        <div class="panel"><div class="face-label">The real answer</div><div>${fmt(card.back)}</div>${hookHtml(card)}</div>
+        <div class="row">
+          <button class="btn" id="bad">😬 Couldn't explain it</button>
+          <button class="btn primary" id="ok">✓ Explained it well</button>
+        </div>
+      </div>
+    </div>`;
+
+  const next = (ok) => {
+    s.queue.shift();
+    markStudied();
+    if (ok) {
+      s.good++;
+      s.done++;
+    } else if (!s.retried.has(card.id)) {
+      s.retried.add(card.id);
+      s.queue.push(card);
+    } else {
+      s.done++;
+    }
+    explainAsk();
+  };
+  $("#ok").onclick = () => next(true);
+  $("#bad").onclick = () => next(false);
 }
 
 /* ---------- 1. Flashcards ---------- */
@@ -806,7 +1276,9 @@ function flashStart(deck, cram) {
     total: pool.length,
     done: 0,
     again: 0,
-    flipped: false
+    flipped: false,
+    conf: null,
+    confMisses: []
   };
   session.onKey = e => {
     if (isTyping(e)) { return; }
@@ -827,6 +1299,10 @@ function flashShow() {
   if (s.queue.length === 0) {
     let detail = "Every card done.";
     if (s.again > 0) { detail = `You hit "Again" ${plural(s.again, "time")}. Those cards will come back soon.`; }
+    if (s.confMisses.length > 0) {
+      detail = detail + `<br><br>🚩 <b>Confident misses</b> (you were sure, but wrong). Read these twice:<br>` +
+        s.confMisses.map(f => "• " + esc(f)).join("<br>");
+    }
     if (s.cram) { detail = detail + " (Practice round, so your schedule wasn't changed.)"; }
     finishScreen(s.deck, "🃏", plural(s.total, "card"), detail);
     return;
@@ -840,6 +1316,21 @@ function flashShow() {
   }
   let checked = "";
   if (db.settings.reverse) { checked = "checked"; }
+  let confChecked = "";
+  if (db.settings.confidence) { confChecked = "checked"; }
+  s.conf = null;
+
+  // Confidence check: say how sure you are BEFORE you see the answer.
+  // Confident-but-wrong answers ("hypercorrection") stick best once corrected.
+  let controls = `<button class="btn primary block" id="show">Show answer</button>`;
+  if (db.settings.confidence) {
+    controls = `<p class="help center" style="margin:0 0 6px">How sure are you? (then it flips)</p>
+      <div class="row conf">
+        <button class="btn" data-c="guess">😬 Guess</button>
+        <button class="btn" data-c="think">🤔 Think so</button>
+        <button class="btn" data-c="sure">😎 Sure</button>
+      </div>`;
+  }
 
   app.innerHTML = `
     ${progressBar(s.done, s.total)}
@@ -847,11 +1338,12 @@ function flashShow() {
       <div class="flip" id="flip" role="button" tabindex="0" aria-label="Flip card">
         <div class="flip-inner">
           <div class="face front"><div class="face-label">Question</div><div class="face-text">${fmt(q)}</div><div class="hint">Tap to flip</div></div>
-          <div class="face back"><div class="face-label">Answer</div><div class="face-text">${fmt(a)}</div></div>
+          <div class="face back"><div class="face-label">Answer</div><div class="face-text">${fmt(a)}</div>${hookHtml(card)}</div>
         </div>
       </div>
       <div>
-        <div id="controls"><button class="btn primary block" id="show">Show answer</button></div>
+        <div id="controls">${controls}</div>
+        <label class="toggle"><input type="checkbox" id="conf" ${confChecked}> Confidence check (say how sure you are first)</label>
         <label class="toggle"><input type="checkbox" id="rev" ${checked}> Reverse (show the answer side first)</label>
       </div>
     </div>`;
@@ -859,9 +1351,24 @@ function flashShow() {
   $("#flip").onclick = () => {
     if (!s.flipped) { flashFlip(); }
   };
-  $("#show").onclick = flashFlip;
+  if (db.settings.confidence) {
+    $all("[data-c]").forEach(b => {
+      b.onclick = () => {
+        s.conf = b.dataset.c;
+        flashFlip();
+      };
+    });
+  } else {
+    $("#show").onclick = flashFlip;
+  }
   $("#rev").onchange = e => {
     db.settings.reverse = e.target.checked;
+    saveDb();
+    s.flipped = false;
+    flashShow();
+  };
+  $("#conf").onchange = e => {
+    db.settings.confidence = e.target.checked;
     saveDb();
     s.flipped = false;
     flashShow();
@@ -891,11 +1398,25 @@ function flashFlip() {
 function flashRate(rating) {
   const s = session;
   const card = s.queue.shift();
-  if (!s.cram) { schedule(card, rating); }
+  let r = rating;
+  let comeBackAfter = 3;
+  if (s.conf === "sure" && rating === 0) {
+    // hypercorrection: you were sure and wrong. Flag it and bring it back fast.
+    card.confMisses = (card.confMisses || 0) + 1;
+    if (!s.confMisses.includes(card.front)) { s.confMisses.push(card.front); }
+    comeBackAfter = 1;
+    toast("🚩 Confident miss! Read it twice. These stick best once fixed.");
+  }
+  if (s.conf === "guess" && rating >= 2) {
+    // a lucky guess isn't knowing it yet
+    r = 1;
+    toast("🎲 Lucky guess counts as Hard, so it comes back sooner.");
+  }
+  if (!s.cram) { schedule(card, r); }
   markStudied();
   if (rating === 0) {
     // put it back a few cards later so you see it again this round
-    s.queue.splice(Math.min(s.queue.length, 3), 0, card);
+    s.queue.splice(Math.min(s.queue.length, comeBackAfter), 0, card);
     s.again++;
   } else {
     s.done++;
@@ -1019,7 +1540,7 @@ function writeCheck(given) {
       </div>
       <div>
         <div class="panel"><div class="face-label">Answer</div><div>${highlightAnswer(card.back, given)}</div>
-          <p class="help">Green = key words you got. Red = ones you missed.</p></div>
+          <p class="help">Green = key words you got. Red = ones you missed.</p>${hookHtml(card)}</div>
         <div class="row">${buttons}</div>
       </div>
     </div>`;
@@ -1104,7 +1625,7 @@ function quizShow() {
     });
     let label = "Next →";
     if (s.i === s.qs.length - 1) { label = "See score"; }
-    $("#next").innerHTML = `<button class="btn primary block" id="nextBtn">${label}</button>`;
+    $("#next").innerHTML = hookHtml(card) + `<button class="btn primary block" id="nextBtn">${label}</button>`;
     $("#nextBtn").onclick = () => {
       s.i++;
       quizShow();
@@ -1205,6 +1726,7 @@ function matchDone() {
   if (s.mistakes === 0) { detail = "No wrong guesses. Clean."; }
   if (!s.deck.bestMatch || ms < s.deck.bestMatch) {
     s.deck.bestMatch = ms;
+    if (s.deck.virtual) { db.stats.bestMatchAll = ms; }
     saveDb();
     detail = detail + " New personal best! 🏅";
   }
@@ -1261,6 +1783,19 @@ function gapIsRight(typed, answer) {
   return false;
 }
 
+// Random note that isn't one of the last few you had (so no instant repeats)
+let recentNotes = [];
+function randomNote(deck) {
+  if (deck.notes.length === 0) { return null; }
+  const keep = Math.min(5, deck.notes.length - 1);
+  let pool = deck.notes.filter(n => !recentNotes.slice(-keep).includes(n.id));
+  if (pool.length === 0) { pool = deck.notes; }
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  recentNotes.push(pick.id);
+  recentNotes = recentNotes.slice(-20);
+  return pick;
+}
+
 function gapsStart(deck, note) {
   setHeader("Fill the gaps", backPathFor(deck));
   const built = buildGaps(note.text, db.settings.density || 0.3);
@@ -1302,8 +1837,10 @@ function gapsStart(deck, note) {
           ${newGaps}
         </div>
         <button class="btn primary block" id="check">Check answers</button>
+        ${nextNoteButtons(deck)}
       </div>
     </div>`;
+  wireNextNote(deck);
 
   const inputs = $all(".gap");
   if (inputs.length > 0) { inputs[0].focus(); }
@@ -1339,6 +1876,24 @@ function gapsStart(deck, note) {
         gapsStart(deck, note);
       };
     });
+  }
+}
+
+function nextNoteButtons(deck) {
+  if (deck.notes.length < 2) { return ""; }
+  return `<div class="row" style="margin-top:10px">
+    <button class="btn" id="nextNote">🎲 Next note</button>
+    <a class="btn ghost" href="#/deck/${deck.id}/pick/gaps">Choose a note</a>
+  </div>`;
+}
+
+function wireNextNote(deck) {
+  const btn = $("#nextNote");
+  if (btn) {
+    btn.onclick = () => {
+      window.scrollTo(0, 0);
+      gapsStart(deck, randomNote(deck));
+    };
   }
 }
 
@@ -1675,6 +2230,11 @@ function mergeList(mine, theirs) {
       mine.push(item);
     } else if ((item.updated || 0) > (existing.updated || 0)) {
       Object.assign(existing, item);
+    } else {
+      // yours is newer, but still pick up anything new the backup adds (e.g. a memory hook)
+      Object.keys(item).forEach(k => {
+        if (existing[k] === undefined) { existing[k] = item[k]; }
+      });
     }
   });
 }
@@ -1694,8 +2254,149 @@ function mergeInto(target, source) {
 }
 
 /* ---------------------------------------------------------------------
+   Focus timer (Pomodoro): 25 minutes on, 5 off. Short focused blocks with
+   breaks beat one long slog. Lives in the top bar, keeps going across pages.
+   --------------------------------------------------------------------- */
+const FOCUS_MIN = 25;
+const BREAK_MIN = 5;
+const focusBtn = document.getElementById("focusBtn");
+
+function focusTick() {
+  const f = db.settings.focus;
+  if (!f) {
+    focusBtn.textContent = "⏱️ Focus";
+    focusBtn.className = "focus-chip";
+    return;
+  }
+  const left = Math.max(0, Math.round((f.end - Date.now()) / 1000));
+  if (left === 0) {
+    if (f.mode === "focus") {
+      db.stats.focusBlocks = (db.stats.focusBlocks || 0) + 1;
+      db.settings.focus = { mode: "break", end: Date.now() + BREAK_MIN * 60000 };
+      toast("☕ Block done! 5 minute break. Get up, drink some water.");
+    } else {
+      db.settings.focus = null;
+      toast("🔔 Break's over. Start the next block when you're ready.");
+    }
+    if (navigator.vibrate) { navigator.vibrate([200, 100, 200]); }
+    saveDb();
+    focusTick();
+    return;
+  }
+  let icon = "🎯";
+  let cls = "focus-chip on";
+  if (f.mode === "break") {
+    icon = "☕";
+    cls = "focus-chip break";
+  }
+  focusBtn.textContent = icon + " " + clockText(left);
+  focusBtn.className = cls;
+}
+
+focusBtn.addEventListener("click", () => {
+  if (db.settings.focus) {
+    if (confirm("Stop the timer?")) { db.settings.focus = null; }
+  } else {
+    db.settings.focus = { mode: "focus", end: Date.now() + FOCUS_MIN * 60000 };
+    toast("🎯 25 minutes of focus. Phone on silent, go!");
+  }
+  saveDb();
+  focusTick();
+});
+setInterval(focusTick, 1000);
+
+/* ---------------------------------------------------------------------
+   One-day plan + daily goal (home screen)
+   --------------------------------------------------------------------- */
+function dayPlan() {
+  const steps = [];
+  const has = id => db.decks.some(d => d.id === id);
+  if (has("am2-dist")) {
+    steps.push(["🎯 Distinction answers: Flashcards", "#/deck/am2-dist/study/flash"]);
+    steps.push(["🎤 Say the 3 distinction answers out loud", "#/deck/am2-dist/study/interview"]);
+  }
+  steps.push(["🃏 Flashcards on everything due", "#/deck/all/study/flash"]);
+  steps.push(["🎤 Mock interview: 10 random questions", "#/deck/all/study/interview"]);
+  steps.push(["🗣️ Explain it simply ×10", "#/deck/all/study/explain"]);
+  steps.push(["🧠 Blurt 3 answers you're shakiest on", "#/deck/all/pick/blurt"]);
+  steps.push(["🕳️ Fill the gaps on random notes", "#/deck/all/study/gaps/random"]);
+  steps.push(["🌙 Evening: Flashcards again (whatever's due)", "#/deck/all/study/flash"]);
+  return steps;
+}
+
+function planHtml() {
+  if (db.decks.length === 0) { return ""; }
+  const today = dayKey();
+  let done = [];
+  if (db.stats.plan && db.stats.plan.day === today) { done = db.stats.plan.done; }
+  const count = reviewsToday();
+  const goal = db.settings.goal;
+  let cramChecked = "";
+  if (db.settings.cramDay) { cramChecked = "checked"; }
+  let open = "open";
+  if (db.settings.planClosed) { open = ""; }
+
+  return `<details class="panel plan" id="plan" ${open}>
+    <summary><b>📅 Today's plan</b> <span class="muted small">${count} / ${goal} reviews · ${done.length} / ${dayPlan().length} blocks</span></summary>
+    <div class="progress" style="margin:10px 0"><div class="bar"><i style="width:${Math.min(100, Math.round((count / goal) * 100))}%"></i></div>
+      <button class="btn ghost small" id="goal" style="min-height:0;padding:2px 8px">Goal: ${goal}</button></div>
+    <label class="toggle" style="color:var(--text)"><input type="checkbox" id="cramDay" ${cramChecked}>
+      <span>⚡ <b>Cram day mode</b>: cards come back after minutes and hours, not days (turn it off after the exam)</span></label>
+    <ol class="plan-steps">` + dayPlan().map((step, i) => {
+      let checked = "";
+      let cls = "";
+      if (done.includes(i)) {
+        checked = "checked";
+        cls = "done";
+      }
+      return `<li class="${cls}"><input type="checkbox" data-step="${i}" ${checked} aria-label="Done">
+        <a href="${step[1]}">${step[0]}</a></li>`;
+    }).join("") + `</ol>
+    <p class="help">One block per ⏱️ Focus timer (25 min), then take the 5 minute break. Mix topics, say answers out loud, and get a proper sleep: that's when it sticks.</p>
+  </details>`;
+}
+
+function wirePlan() {
+  const plan = $("#plan");
+  if (!plan) { return; }
+  plan.addEventListener("toggle", () => {
+    db.settings.planClosed = !plan.open;
+    saveDb();
+  });
+  $("#cramDay").onchange = e => {
+    db.settings.cramDay = e.target.checked;
+    saveDb();
+    if (e.target.checked) {
+      toast("⚡ Cram day on. Cards will come back several times today.");
+    } else {
+      toast("Back to normal spacing (days).");
+    }
+  };
+  $("#goal").onclick = () => {
+    const g = Number(prompt("How many reviews today?", db.settings.goal));
+    if (g > 0) {
+      db.settings.goal = Math.round(g);
+      saveDb();
+      render();
+    }
+  };
+  $all("[data-step]").forEach(box => {
+    box.onchange = () => {
+      const today = dayKey();
+      if (!db.stats.plan || db.stats.plan.day !== today) { db.stats.plan = { day: today, done: [] }; }
+      const i = Number(box.dataset.step);
+      db.stats.plan.done = db.stats.plan.done.filter(x => x !== i);
+      if (box.checked) { db.stats.plan.done.push(i); }
+      saveDb();
+      render();
+    };
+  });
+}
+
+/* ---------------------------------------------------------------------
    Start up
    --------------------------------------------------------------------- */
+focusTick();
 saveDb();
 render();
 

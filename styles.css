@@ -159,7 +159,9 @@ label.field { display: block; margin: 14px 0 6px; font-weight: 600; }
   box-shadow: var(--shadow);
   margin-bottom: 12px;
 }
-.list { display: grid; gap: 10px; }
+/* minmax(0, 1fr) lets a column shrink below its longest line, so long text
+   wraps instead of pushing the whole list off the side of the screen */
+.list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .deck-row, .item-row {
   display: flex;
   align-items: center;
@@ -173,13 +175,19 @@ label.field { display: block; margin: 14px 0 6px; font-weight: 600; }
 .deck-row:hover, .item-row:hover { border-color: var(--accent); }
 .deck-row > div:first-child, .item-row > div:first-child { flex: 1; min-width: 0; }
 .deck-name { font-weight: 700; font-size: 1.05rem; }
+.mix-row { background: var(--accent-soft); border-color: var(--accent); }
 .item-row .front { font-weight: 600; }
+.item-row .front { overflow-wrap: anywhere; }
+/* preview wraps onto 2 lines, then "…" */
 .item-row .back {
   color: var(--muted);
   font-size: .9rem;
-  white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 .badge {
   flex-shrink: 0;
@@ -428,6 +436,58 @@ code { background: var(--surface-2); padding: 1px 6px; border-radius: 6px; font-
   z-index: 50;
 }
 
+/* ---------- Focus timer chip (top bar) ---------- */
+.focus-chip {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: .85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.focus-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.focus-chip.break { background: var(--good-soft); border-color: var(--good); color: var(--good); }
+
+/* ---------- Today's plan ---------- */
+.plan summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
+.plan-steps { list-style: none; padding: 0; margin: 12px 0 4px; display: grid; gap: 6px; }
+.plan-steps li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+.plan-steps li input { width: 20px; height: 20px; accent-color: var(--good); flex-shrink: 0; }
+.plan-steps li a { flex: 1; font-weight: 600; }
+.plan-steps li.done a { color: var(--muted); text-decoration: line-through; }
+
+/* ---------- Memory hook ---------- */
+.hook {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-left: 4px solid var(--warn);
+  border-radius: 8px;
+  background: var(--warn-soft);
+  color: var(--text);
+  font-size: .92rem;
+  font-weight: 500;
+  text-align: left;
+}
+.hook-label { display: block; font-size: .72rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--warn); margin-bottom: 2px; }
+
+/* ---------- Confidence buttons ---------- */
+.conf .btn { flex-direction: column; padding: 8px 4px; font-size: .9rem; }
+
+/* ---------- Mock interview ---------- */
+.question.big { font-size: 1.35rem; line-height: 1.35; }
+.talk { text-align: center; }
+.talk-time { font-size: 3rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.talk-bar { height: 12px; margin: 10px 0 8px; }
+.talk-bar i.sweet { background: var(--good); }
+.talk-bar i.over { background: var(--warn); }
+details.panel summary { cursor: pointer; }
+
 /* ---------- Layout helpers ----------
    .split = two parts that stack on phones and sit side by side on wide
    screens (iPhone Duo open, iPad, PC). */
@@ -460,11 +520,11 @@ code { background: var(--surface-2); padding: 1px 6px; border-radius: 6px; font-
    Use the extra width: two columns, one each side of the fold. */
 @media (min-width: 760px) {
   main { max-width: 1080px; padding-top: 20px; }
-  .two-up { grid-template-columns: 1fr 1fr; }
-  .split { grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
-  .split.flash-split { grid-template-columns: 3fr 2fr; align-items: center; }
-  .split.wide-left { grid-template-columns: 3fr 2fr; }
-  .split.wide-right { grid-template-columns: 2fr 3fr; }
+  .two-up { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+  .split.flash-split { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: center; }
+  .split.wide-left { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .split.wide-right { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
   .split > div > .panel:first-child, .split > .panel { margin-bottom: 12px; }
   .face { min-height: 300px; }
   .match-grid { grid-template-columns: repeat(4, 1fr); }
