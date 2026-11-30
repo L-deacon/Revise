@@ -9,12 +9,12 @@
 //
 // When you release: bump CACHE here AND the ?v= numbers in index.html.
 
-const CACHE = "revise-v5";
+const CACHE = "revise-v6";
 const FILES = [
   "./",
   "./index.html",
-  "./styles.css?v=5",
-  "./app.js?v=5",
+  "./styles.css?v=6",
+  "./app.js?v=6",
   "./manifest.webmanifest",
   "./icons/icon.svg",
   "./icons/icon-192.png",

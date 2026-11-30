@@ -17,6 +17,7 @@ const menuBtn = document.getElementById("menuBtn");
 let db = loadDb();
 let session = null;   // the study session that's running right now
 let timers = [];      // setInterval ids, cleared whenever the page changes
+let listener = null;  // the microphone (speech-to-text) while you answer out loud
 
 /* ---------------------------------------------------------------------
    Saving + loading
@@ -265,6 +266,10 @@ function progressBar(done, total) {
 function clearTimers() {
   timers.forEach(t => clearInterval(t));
   timers = [];
+  if (listener) {
+    listener.abort();
+    listener = null;
+  }
 }
 
 // In notes, [word] marks a gap. Write \[Test\] for real square brackets
@@ -987,7 +992,7 @@ function interviewStart(deck) {
     items = deck.cards.map(c => ({ q: c.front, answer: c.back, note: null, cue: c }));
   }
   const queue = shuffle(items).slice(0, INTERVIEW_ROUND);
-  session = { deck: deck, queue: queue, total: queue.length, done: 0, scores: [], times: [], retried: new Set() };
+  session = { deck: deck, queue: queue, total: queue.length, done: 0, scores: [], marks: [], times: [], retried: new Set() };
   interviewAsk();
 }
 
@@ -1012,19 +1017,44 @@ function interviewAsk() {
         <div class="bar talk-bar"><i id="talkBar" style="width:0%"></i></div>
         <div class="help center" id="talkTip">Answer → why → my example → stop. Aim for 60-90 seconds, OUT LOUD.</div>
       </div>
+      <div class="panel heard" id="heard" hidden><div class="face-label">🎙️ What I'm hearing</div><div id="heardText" class="muted"></div></div>
       <button class="btn primary block" id="go">▶ Start talking</button>
       <button class="btn ghost block" id="skip">Skip this one</button>
+      ${speechSupported() ? "" : `<p class="help center">This browser can't listen, so you'll type a summary of your answer afterwards for feedback. Chrome, Edge and Safari can listen.</p>`}
     </div>`;
 
   let started = 0;
-  const done = () => {
+  let finishing = false;
+  const done = async () => {
+    if (finishing) { return; }
+    finishing = true;
     const secs = Math.round((Date.now() - started) / 1000);
-    interviewReveal(secs);
+    clearInterval(timers.pop());
+    let transcript = "";
+    if (listener) {
+      $("#go").textContent = "Finishing…";
+      $("#go").disabled = true;
+      const mic = listener;
+      listener = null;
+      transcript = await mic.stop();
+      if (session !== s) { return; }   // left the page while it finished
+    }
+    interviewReveal(secs, transcript);
   };
   const start = () => {
     started = Date.now();
     $("#go").textContent = "⏹ Done talking";
     $("#go").onclick = done;
+    listener = startListening((text, interim, problem) => {
+      const box = $("#heard");
+      if (!box) { return; }
+      box.hidden = false;
+      if (problem) {
+        $("#heardText").textContent = problem;
+        return;
+      }
+      $("#heardText").innerHTML = esc(text) + `<span class="interim">${esc(interim)}</span>`;
+    });
     timers.push(setInterval(() => {
       const secs = Math.floor((Date.now() - started) / 1000);
       const bar = $("#talkBar");
@@ -1060,11 +1090,12 @@ function interviewAsk() {
   };
 }
 
-function interviewReveal(secs) {
+function interviewReveal(secs, transcript) {
   const s = session;
   clearTimers();
   const item = s.queue[0];
   s.times.push(secs);
+  transcript = transcript || "";
 
   let lengthMsg = "Good length 👌";
   let cls = "good";
@@ -1097,6 +1128,13 @@ function interviewReveal(secs) {
       <div>
         <div class="panel"><div class="face-label">Question</div><div class="question">${fmt(item.q)}</div></div>
         <div class="verdict ${cls}">You talked for ${clockText(secs)}. ${lengthMsg}</div>
+        <div class="panel">
+          <div class="face-label">What you said</div>
+          <textarea id="said" rows="4" placeholder="Nothing was picked up. Type roughly what you said to get feedback.">${esc(transcript)}</textarea>
+          <p class="help">Speech-to-text gets words wrong sometimes. Fix anything that matters, then mark it again.</p>
+          <button class="btn block" id="mark">📝 Mark my answer</button>
+        </div>
+        <div id="feedback"></div>
         <p class="help">Did you hit your cue points? Be honest, it only helps you.</p>
         <div class="options" style="margin-top:4px">
           <button class="option" data-score="3"><span class="num">😎</span><span><b>Nailed it</b><br><span class="muted small">Hit the points, gave an example</span></span></button>
@@ -1114,8 +1152,10 @@ function interviewReveal(secs) {
       markStudied();
       if (item.note) {
         item.note.interview = { score: score, secs: secs, at: Date.now() };
+        if (marked) { item.note.interview.outOf10 = marked.score; }
         saveDb();
       }
+      if (marked) { s.marks.push(marked.score); }
       if (score === 1 && !s.retried.has(item.q)) {
         s.retried.add(item.q);
         s.queue.push(item);   // another go at the end
@@ -1126,7 +1166,35 @@ function interviewReveal(secs) {
       interviewAsk();
     };
   });
+
+  let marked = null;
+  let markNo = 0;
+  const mark = async () => {
+    const said = $("#said").value.trim();
+    if (!said) {
+      $("#feedback").innerHTML = `<div class="verdict close">Type roughly what you said first, then I can mark it.</div>`;
+      return;
+    }
+    const myNo = ++markNo;
+    $("#mark").disabled = true;
+    $("#feedback").innerHTML = `<div class="panel muted">⏳ Marking your answer…</div>`;
+    const result = await markAnswer(item, said, secs);
+    if (session !== s || myNo !== markNo || !$("#feedback")) { return; }   // moved on already
+    $("#mark").disabled = false;
+    $("#mark").textContent = "🔁 Mark it again";
+    marked = result;
+    $("#feedback").innerHTML = feedbackHtml(result);
+    // point at the self-rating that matches the mark
+    let suggest = 1;
+    if (result.score >= 5) { suggest = 2; }
+    if (result.score >= 8) { suggest = 3; }
+    $all("[data-score]").forEach(b => b.classList.toggle("suggested", Number(b.dataset.score) === suggest));
+  };
+  $("#mark").onclick = mark;
+  if (transcript.trim()) { mark(); }
+
   session.onKey = e => {
+    if (isTyping(e)) { return; }
     if (["1", "2", "3"].includes(e.key)) {
       const btn = $(`[data-score="${4 - Number(e.key)}"]`);
       if (btn) { btn.click(); }
@@ -1143,8 +1211,259 @@ function interviewFinish() {
   if (s.times.length > 0) { avg = Math.round(s.times.reduce((a, b) => a + b, 0) / s.times.length); }
   let emoji = "💪";
   if (nailed >= s.total * 0.7) { emoji = "🏆"; }
+  let markMsg = "";
+  if (s.marks.length > 0) {
+    const avgMark = s.marks.reduce((a, b) => a + b, 0) / s.marks.length;
+    markMsg = ` Average mark: ${Math.round(avgMark * 10) / 10}/10.`;
+  }
   finishScreen(s.deck, emoji, `${nailed} / ${s.total} nailed`,
-    `${most} mostly there, ${missed} still shaky. Average answer: ${clockText(avg)} (aim for 1:00-1:30).`);
+    `${most} mostly there, ${missed} still shaky. Average answer: ${clockText(avg)} (aim for 1:00-1:30).${markMsg}`);
+}
+
+/* ---------- Interview feedback: listen, then mark out of 10 ----------
+   The microphone turns what you say into text (the browser's own
+   speech-to-text, free). Then it's marked: by Claude if you've added an
+   API key on the ⋯ page, otherwise by a quick built-in check. */
+const CLAUDE_KEY_STORE = "revise.claudeKey";   // kept apart from db so backups never contain it
+
+function getClaudeKey() {
+  try { return localStorage.getItem(CLAUDE_KEY_STORE) || ""; } catch (e) { return ""; }
+}
+
+function setClaudeKey(key) {
+  try {
+    if (key) { localStorage.setItem(CLAUDE_KEY_STORE, key); } else { localStorage.removeItem(CLAUDE_KEY_STORE); }
+  } catch (e) { /* storage blocked: nothing to do */ }
+}
+
+function speechSupported() {
+  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+}
+
+// onText(finalText, interimText, problem) is called as words come in.
+// Returns { stop() -> Promise<transcript>, abort() } or null if it can't listen.
+function startListening(onText) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { return null; }
+  const rec = new SR();
+  rec.lang = navigator.language || "en-GB";
+  rec.continuous = true;
+  rec.interimResults = true;
+  let finalText = "";
+  let interim = "";
+  let stopping = false;
+  let finished = null;
+
+  rec.onresult = e => {
+    interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) { finalText += r[0].transcript.trim() + " "; } else { interim += r[0].transcript; }
+    }
+    onText(finalText, interim);
+  };
+  rec.onerror = e => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      stopping = true;
+      onText(finalText, "", "🎙️ Microphone is blocked. Allow it in the browser to get feedback on what you say, or type it afterwards.");
+    }
+  };
+  // browsers stop listening after a pause, so keep it going until you're done
+  rec.onend = () => {
+    if (finished) { finished(); return; }
+    if (!stopping) {
+      try { rec.start(); } catch (e) { /* already starting */ }
+    }
+  };
+  try { rec.start(); } catch (e) { return null; }
+
+  return {
+    stop() {
+      stopping = true;
+      return new Promise(resolve => {
+        let done = false;
+        finished = () => {
+          if (done) { return; }
+          done = true;
+          resolve((finalText + " " + interim).replace(/\s+/g, " ").trim());
+        };
+        setTimeout(finished, 1500);   // don't hang if the browser never says it's finished
+        try { rec.stop(); } catch (e) { finished(); }
+      });
+    },
+    abort() {
+      stopping = true;
+      try { rec.abort(); } catch (e) { /* not running */ }
+    }
+  };
+}
+
+async function markAnswer(item, said, secs) {
+  if (getClaudeKey()) {
+    try {
+      return await claudeMark(item, said, secs);
+    } catch (e) {
+      const quick = quickMark(item, said, secs);
+      quick.by = "Quick check (offline)";
+      quick.note = "Claude couldn't mark this one (" + e.message + "), so this is the quick check instead.";
+      return quick;
+    }
+  }
+  return quickMark(item, said, secs);
+}
+
+function referenceFor(item) {
+  const parts = [];
+  if (item.cue) { parts.push("Cue points:\n" + item.cue.back); }
+  if (item.answer && (!item.cue || item.answer !== item.cue.back)) { parts.push("Model answer:\n" + item.answer); }
+  return parts.join("\n\n");
+}
+
+const MARK_SYSTEM = `You are an experienced assessor running a practice interview (for example an apprenticeship end-point assessment professional discussion). The candidate answered a question out loud; you get their words as an automatic speech-to-text transcript.
+
+Mark the answer out of 10 and coach them:
+- Judge the content: does it answer the question, cover the key points in the reference answer, explain why, and give a real, specific example from their own work?
+- Judge the delivery: clear structure (answer, why, example, stop), concise, 60-90 seconds is ideal, little waffle or filler.
+- If the question asks them to evaluate, compare or recommend, check they actually did that (and picked and justified a winner where asked).
+- The transcript is from speech recognition: ignore missing punctuation, odd capitals and obviously misheard words. Never mark them down for transcription errors.
+- The reference answer is a guide, not a script. Credit correct points said in their own words.
+- 9-10: would impress a real assessor. 7-8: solid with small gaps. 5-6: partly there. 3-4: big gaps. 0-2: off topic or almost nothing.
+
+Write in plain, friendly UK English, speaking to the candidate as "you". Keep every point short and specific to what they actually said. Give 0 improvements only if it really was a 10.`;
+
+const MARK_SCHEMA = {
+  type: "object",
+  properties: {
+    score: { type: "integer", description: "Mark out of 10" },
+    summary: { type: "string", description: "One sentence verdict" },
+    strengths: { type: "array", items: { type: "string" } },
+    improvements: { type: "array", items: { type: "string" } },
+    better_answer: { type: "string", description: "A stronger version of their answer, in their voice, about 60-90 seconds spoken" }
+  },
+  required: ["score", "summary", "strengths", "improvements", "better_answer"],
+  additionalProperties: false
+};
+
+async function claudeMark(item, said, secs) {
+  let task = `Question: ${item.q}\n\nThey spoke for ${clockText(secs)}.`;
+  const hint = distinctionHint(item.q);
+  if (hint) { task += `\n\nAssessor note: ${hint.replace(/^🎯\s*/, "")}`; }
+  const ref = referenceFor(item);
+  if (ref) { task += `\n\n<reference>\n${ref}\n</reference>`; }
+  task += `\n\n<transcript>\n${said}\n</transcript>`;
+
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": getClaudeKey(),
+      "anthropic-version": "2026-10-21",
+      "anthropic-beta": "server-side-fallback-2026-07-01",
+      "anthropic-dangerous-direct-browser-access": "true"
+    },
+    body: JSON.stringify({
+      model: "claude-opus-5-5",
+      max_tokens: 16000,
+      system: MARK_SYSTEM,
+      messages: [{ role: "user", content: task }],
+      output_config: { effort: "medium", format: { type: "json_schema", schema: MARK_SCHEMA } },
+      fallbacks: "default"
+    })
+  });
+  if (!res.ok) {
+    let msg = "error " + res.status;
+    if (res.status === 401) { msg = "the API key was rejected"; }
+    try {
+      const err = await res.json();
+      if (res.status !== 401 && err.error && err.error.message) { msg = err.error.message; }
+    } catch (e) { /* not JSON */ }
+    throw new Error(msg);
+  }
+  const data = await res.json();
+  if (data.stop_reason === "refusal") { throw new Error("it declined to mark this answer"); }
+  const text = data.content.filter(b => b.type === "text").map(b => b.text).join("");
+  const out = JSON.parse(text);
+  return {
+    score: Math.max(0, Math.min(10, Math.round(Number(out.score) || 0))),
+    summary: out.summary,
+    strengths: out.strengths || [],
+    improvements: out.improvements || [],
+    better: out.better_answer || "",
+    by: "Marked by Claude"
+  };
+}
+
+const FILLERS = ["um", "uh", "erm", "er", "like", "basically", "literally", "obviously", "you know", "sort of", "kind of", "i mean"];
+
+// Offline marking: key points covered, why, example, length, waffle.
+function quickMark(item, said, secs) {
+  const lower = " " + norm(said) + " ";
+  const words = lower.trim().split(" ").filter(Boolean);
+  const refText = [item.cue ? item.cue.back : "", item.answer || ""].join(" ");
+  const want = keywordStems(refText);
+  const got = keywordStems(said);
+  let hits = 0;
+  const missed = [];
+  want.forEach(k => {
+    if (got.has(k)) { hits++; }
+  });
+  norm(refText).split(" ").forEach(w => {
+    if (isKeyword(w) && !got.has(stem(w)) && !missed.includes(w) && missed.length < 8) { missed.push(w); }
+  });
+  let coverage = 1;
+  if (want.size > 0) { coverage = Math.min(1, hits / (want.size * 0.6)); }   // 60% of the key words counts as full marks
+
+  const hasWhy = /\b(because|so that|which means|this means|the reason|so we|so it|that way)\b/.test(lower);
+  const hasExample = /\b(for example|for instance|in my (job|role|work|team|last)|at work|when i|i (built|made|used|wrote|worked|did|had|created|fixed|tested)|we (built|made|used|had|did|created))\b/.test(lower);
+  let fillerCount = 0;
+  FILLERS.forEach(f => {
+    const m = lower.match(new RegExp(" " + f + " ", "g"));
+    if (m) { fillerCount += m.length; }
+  });
+  const fillerRate = words.length ? fillerCount / words.length : 0;
+
+  let score = coverage * 5;
+  if (hasWhy) { score += 1.5; }
+  if (hasExample) { score += 1.5; }
+  if (secs >= 45 && secs <= 100) { score += 1; } else if (secs >= 30 && secs <= 120) { score += 0.5; }
+  if (fillerRate < 0.03) { score += 1; } else if (fillerRate < 0.06) { score += 0.5; }
+  if (words.length < 25) { score = Math.min(score, 4); }
+  score = Math.max(0, Math.min(10, Math.round(score)));
+
+  const strengths = [];
+  const improvements = [];
+  const pct = Math.round(Math.min(1, want.size ? hits / want.size : 1) * 100);
+  if (coverage >= 0.8) { strengths.push(`You covered most of the key points (${pct}% of the key words).`); } else {
+    improvements.push(`You only hit ${pct}% of the key words. Work in: ${missed.slice(0, 6).join(", ")}.`);
+  }
+  if (hasWhy) { strengths.push("You explained why, not just what."); } else { improvements.push("Say why it matters: add a \"because…\" or \"so that…\"."); }
+  if (hasExample) { strengths.push("You backed it up with your own example."); } else { improvements.push("Give a real example from your work: \"For example, when I…\"."); }
+  if (secs < 45) { improvements.push("Too short. Aim for 60-90 seconds: answer, why, example, stop."); }
+  if (secs > 100) { improvements.push("Too long. Cut to the answer, the why and one example, then stop."); }
+  if (secs >= 45 && secs <= 100) { strengths.push("Good length for an interview answer."); }
+  if (fillerRate >= 0.04) { improvements.push(`Quite a few filler words (${fillerCount}). Pause instead of saying "um" or "like".`); }
+
+  let summary = "Good foundations, keep building.";
+  if (score >= 8) { summary = "Strong answer. An assessor would be happy with that."; }
+  if (score <= 4) { summary = "Not there yet. Look at the cue points and have another go."; }
+  return { score, summary, strengths, improvements, better: "", by: "Quick check (offline). Add a Claude API key on the ⋯ page for detailed feedback." };
+}
+
+function feedbackHtml(r) {
+  let cls = "bad";
+  if (r.score >= 5) { cls = "close"; }
+  if (r.score >= 8) { cls = "good"; }
+  const list = (items) => `<ul class="fb-list">${items.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  let html = `<div class="panel feedback">
+    <div class="fb-head">
+      <div class="fb-score ${cls}">${r.score}<span>/10</span></div>
+      <div><b>${esc(r.summary)}</b><div class="muted small">${esc(r.by)}</div></div>
+    </div>`;
+  if (r.note) { html += `<p class="help">${esc(r.note)}</p>`; }
+  if (r.strengths.length) { html += `<h4>✅ What was good</h4>${list(r.strengths)}`; }
+  if (r.improvements.length) { html += `<h4>🔧 How to improve</h4>${list(r.improvements)}`; } else { html += `<h4>🔧 How to improve</h4><p class="small">Nothing to change. Say it exactly like that on the day.</p>`; }
+  if (r.better) { html += `<details><summary><b>💬 A stronger way to say it</b></summary><div style="margin-top:8px">${fmt(r.better)}</div></details>`; }
+  return html + `</div>`;
 }
 
 /* ---------- Explain it simply (the Feynman technique) ----------
@@ -2190,10 +2509,33 @@ function renderBackup() {
     </div>
 
     <div class="panel">
+      <h3>🎤 Interview feedback</h3>
+      <p class="muted small">In Mock interview, what you say is turned into text and marked out of 10 with tips.
+        Without a key you get a quick built-in check. Add a Claude API key (from console.anthropic.com, you pay per use,
+        roughly a penny or two per answer) for proper feedback from Claude. The key stays on this device only and is never put in backups.</p>
+      <input type="password" id="claudeKey" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" value="${esc(getClaudeKey())}">
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" id="saveKey">Save key</button>
+        <button class="btn" id="clearKey">Remove key</button>
+      </div>
+    </div>
+
+    <div class="panel">
       <h3>🧹 Start fresh</h3>
       <p class="muted small">Deletes everything on this device and puts the sample subject back.</p>
       <button class="btn danger" id="reset">Reset app</button>
     </div>`;
+
+  $("#saveKey").onclick = () => {
+    const key = $("#claudeKey").value.trim();
+    setClaudeKey(key);
+    if (key) { toast("Key saved. Interview answers will be marked by Claude ✅"); } else { toast("No key, using the quick check."); }
+  };
+  $("#clearKey").onclick = () => {
+    setClaudeKey("");
+    $("#claudeKey").value = "";
+    toast("Key removed.");
+  };
 
   $("#export").onclick = () => {
     const blob = new Blob([JSON.stringify(db, null, 2)], { type: "application/json" });

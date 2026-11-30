@@ -132,7 +132,7 @@ main {
 .row { display: flex; gap: 10px; flex-wrap: wrap; }
 .row > .btn { flex: 1; }
 
-input[type="text"], input[type="search"], textarea, select {
+input[type="text"], input[type="search"], input[type="password"], textarea, select {
   width: 100%;
   padding: 12px 14px;
   border: 1px solid var(--border);
@@ -487,6 +487,20 @@ code { background: var(--surface-2); padding: 1px 6px; border-radius: 6px; font-
 .talk-bar i.sweet { background: var(--good); }
 .talk-bar i.over { background: var(--warn); }
 details.panel summary { cursor: pointer; }
+.heard { text-align: left; max-height: 160px; overflow-y: auto; }
+.heard .interim { opacity: .55; }
+.feedback h4 { margin: 14px 0 4px; }
+.feedback details { margin-top: 12px; }
+.feedback details summary { cursor: pointer; }
+.fb-head { display: flex; align-items: center; gap: 14px; }
+.fb-score { font-size: 2.6rem; font-weight: 800; line-height: 1; padding: 8px 12px; border-radius: 14px; white-space: nowrap; }
+.fb-score span { font-size: 1rem; font-weight: 700; opacity: .7; }
+.fb-score.good { background: var(--good-soft); color: var(--good); }
+.fb-score.close { background: var(--warn-soft); color: var(--warn); }
+.fb-score.bad { background: var(--bad-soft); color: var(--bad); }
+.fb-list { margin: 0; padding-left: 20px; }
+.fb-list li { margin: 4px 0; }
+.option.suggested { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 
 /* ---------- Layout helpers ----------
    .split = two parts that stack on phones and sit side by side on wide
