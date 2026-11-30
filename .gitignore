@@ -1,0 +1,4 @@
+# Claude's local test-server config, not part of the app
+.claude/
+# Backups you download contain your cards; keep them out of the public repo
+revise-backup-*.json
