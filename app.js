@@ -1799,7 +1799,7 @@ function randomNote(deck) {
 function gapsStart(deck, note) {
   setHeader("Fill the gaps", backPathFor(deck));
   const built = buildGaps(note.text, db.settings.density || 0.3);
-  session = { deck: deck, note: note, parts: built.parts, auto: built.auto, checked: false };
+  session = { deck: deck, note: note, parts: built.parts, auto: built.auto, complete: false, firstScore: null };
   const s = session;
 
   let densityPicker = "";
@@ -1821,6 +1821,7 @@ function gapsStart(deck, note) {
     return html;
   }).join("");
   s.answers = s.parts.filter(p => p.gap !== undefined).map(p => p.gap);
+  s.misses = s.answers.map(() => 0);
 
   let newGaps = "";
   if (s.auto) { newGaps = `<button class="btn" id="reshuffle">🔀 New gaps</button>`; }
@@ -1846,20 +1847,27 @@ function gapsStart(deck, note) {
   if (inputs.length > 0) { inputs[0].focus(); }
   inputs.forEach((inp, i) => {
     inp.addEventListener("keydown", e => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        if (i < inputs.length - 1) {
-          inputs[i + 1].focus();
-        } else {
-          gapsCheck();
-        }
+      if (e.key !== "Enter") { return; }
+      e.preventDefault();
+      if (s.complete) {
+        gapsNext();
+        return;
+      }
+      // jump to the next gap that isn't already right; after the last one, check
+      const next = inputs.find((x, j) => j > i && !x.readOnly);
+      if (next) {
+        next.focus();
+      } else {
+        gapsCheck();
       }
     });
+    // once you start retyping a wrong gap, drop the red
+    inp.addEventListener("input", () => inp.classList.remove("wrong"));
   });
 
   $("#check").onclick = () => {
-    if (s.checked) {
-      gapsStart(deck, note);
+    if (s.complete) {
+      gapsNext();
     } else {
       gapsCheck();
     }
@@ -1897,35 +1905,73 @@ function wireNextNote(deck) {
   }
 }
 
+// After all gaps are right: a new random note (or fresh gaps if there's only one note)
+function gapsNext() {
+  const s = session;
+  window.scrollTo(0, 0);
+  if (s.deck.notes.length > 1) {
+    gapsStart(s.deck, randomNote(s.deck));
+  } else {
+    gapsStart(s.deck, s.note);
+  }
+}
+
+// Right gaps lock green. Wrong ones CLEAR so you type them again:
+// 1st miss = first-letter hint, 2nd miss = the answer is shown next to it.
 function gapsCheck() {
   const s = session;
-  s.checked = true;
   markStudied();
+  const inputs = $all(".gap");
   let right = 0;
-  $all(".gap").forEach((inp, i) => {
-    const answer = s.answers[i];
-    inp.readOnly = true;
-    if (gapIsRight(inp.value, answer)) {
-      inp.classList.add("right");
+  inputs.forEach((inp, i) => {
+    if (inp.readOnly) {
       right++;
+      return;
+    }
+    const answer = s.answers[i];
+    if (gapIsRight(inp.value, answer)) {
+      inp.readOnly = true;
+      inp.classList.remove("wrong");
+      inp.classList.add("right");
+      const label = inp.nextElementSibling;
+      if (label && label.classList.contains("fix")) { label.remove(); }
+      right++;
+      return;
+    }
+    s.misses[i]++;
+    inp.value = "";
+    inp.classList.add("wrong");
+    if (s.misses[i] === 1) {
+      inp.placeholder = answer.charAt(0) + "…";
     } else {
-      inp.classList.add("wrong");
-      if (!inp.value) { inp.value = "…"; }
-      inp.insertAdjacentHTML("afterend", `<span class="fix">${esc(answer)}</span>`);
+      inp.placeholder = "";
+      const label = inp.nextElementSibling;
+      if (!label || !label.classList.contains("fix")) {
+        inp.insertAdjacentHTML("afterend", `<span class="fix">${esc(answer)}</span>`);
+      }
     }
   });
+
   const total = s.answers.length;
-  const pct = Math.round((right / total) * 100);
-  let cls = "bad";
-  if (pct >= 80) {
-    cls = "good";
-  } else if (pct >= 50) {
-    cls = "close";
+  if (s.firstScore === null) { s.firstScore = right; }
+
+  if (right === total) {
+    s.complete = true;
+    let firstTry = `${s.firstScore} / ${total} first time.`;
+    if (s.firstScore === total) { firstTry = "All first time. Clean 🔥"; }
+    $("#result").innerHTML = `<div class="verdict good">✅ All ${total} gaps right! ${firstTry}<br><span class="small">Press Enter for the next one.</span></div>`;
+    let label = "Next note →";
+    if (s.deck.notes.length < 2) { label = "Go again →"; }
+    $("#check").textContent = label;
+    $("#check").focus();
+    return;
   }
-  $("#result").innerHTML = `<div class="verdict ${cls}">${right} / ${total} gaps (${pct}%)</div>`;
-  let label = "Try again";
-  if (s.auto) { label = "Go again with new gaps"; }
-  $("#check").textContent = label;
+
+  let cls = "bad";
+  if (right / total >= 0.5) { cls = "close"; }
+  $("#result").innerHTML = `<div class="verdict ${cls}">${right} / ${total} right. The wrong ones are cleared: type them again and press Enter.</div>`;
+  const firstWrong = inputs.find(x => !x.readOnly);
+  if (firstWrong) { firstWrong.focus(); }
 }
 
 /* ---------- 6. First letters ---------- */
