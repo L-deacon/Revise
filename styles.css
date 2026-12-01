@@ -387,6 +387,38 @@ mark.miss { background: var(--bad-soft); box-shadow: inset 0 -2px 0 var(--bad); 
 .gap.right { border-color: var(--good); background: var(--good-soft); }
 .gap.wrong { border-color: var(--bad); background: var(--bad-soft); text-decoration: line-through; }
 .fix { color: var(--good); font-weight: 700; margin: 0 4px; }
+
+/* Pencil mode: bigger boxes so there's room to write with Apple Pencil */
+.gap.pen { min-height: 2.2em; line-height: 2; font-size: 1.1em; margin: 2px 0; }
+.gap.target { outline: 3px solid var(--warn); outline-offset: 2px; }
+.pen-area { min-height: 180px; font-size: 1.15rem; }
+
+/* The writing pad slides up from the bottom so the note stays visible above it */
+.pad-wrap {
+  position: fixed; inset: auto 0 0 0; z-index: 50;
+  display: flex; justify-content: center;
+  padding: 0 max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  pointer-events: none;
+}
+.pad-box {
+  pointer-events: auto;
+  width: 100%; max-width: 720px;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 -8px 40px rgba(0, 0, 0, .25);
+  padding: 12px;
+}
+.pad-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.pad-canvas {
+  display: block; width: 100%; height: min(38vh, 260px);
+  border: 2px dashed var(--border); border-radius: 12px;
+  background: #ffffff;
+  touch-action: none;   /* writing on it mustn't scroll the page */
+  cursor: crosshair;
+}
+.pad-msg { margin: 8px 0; color: var(--muted); font-size: .9rem; }
+.pad-msg.warn { color: var(--warn); background: var(--warn-soft); padding: 8px 10px; border-radius: 10px; }
+.pad-box .row { margin-top: 4px; }
 .word {
   font: inherit;
   min-width: 1.5em;

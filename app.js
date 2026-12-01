@@ -1858,17 +1858,44 @@ function writeShow() {
     return;
   }
   const card = s.queue[0];
+  let rows = 4;
+  let placeholder = "Type the answer from memory...";
+  let padButton = "";
+  let areaClass = "";
+  if (pencilOn()) {
+    rows = 6;
+    areaClass = "pen-area";
+    placeholder = "Write here with your Pencil, or use the pad...";
+    padButton = `<button class="btn block" id="pad">✍️ Write it on the pad</button>`;
+  }
   app.innerHTML = `
     ${progressBar(s.done, s.total)}
     <div class="split">
       <div class="panel"><div class="face-label">Question</div><div class="question">${fmt(card.front)}</div></div>
       <div>
-        <textarea id="ans" rows="4" placeholder="Type the answer from memory..."></textarea>
+        <textarea id="ans" class="${areaClass}" rows="${rows}" placeholder="${placeholder}"></textarea>
+        ${padButton}
         <button class="btn primary block" id="check">Check</button>
         <button class="btn ghost block" id="idk">No idea, show me</button>
+        ${pencilToggleHtml()}
       </div>
     </div>`;
-  $("#ans").focus();
+  wirePencilToggle(writeShow);
+  if (pencilOn()) {
+    $("#pad").onclick = () => {
+      openPad("Your answer", text => {
+        const box = $("#ans");
+        if (!box) { return; }
+        if (box.value.trim()) {
+          box.value = box.value.trim() + " " + text;
+        } else {
+          box.value = text;
+        }
+      });
+    };
+  } else {
+    $("#ans").focus();
+  }
   $("#check").onclick = () => writeCheck($("#ans").value);
   $("#idk").onclick = () => writeCheck("");
   session.onKey = e => {
@@ -2192,8 +2219,14 @@ function gapsStart(deck, note) {
   let gapNo = 0;
   const passage = s.parts.map(p => {
     if (p.text !== undefined) { return fmt(p.text); }
-    const width = Math.min(30, Math.max(4, p.gap.length + 2));
-    const html = `<input class="gap" data-g="${gapNo}" style="width:${width}ch" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Gap ${gapNo + 1}">`;
+    let width = Math.min(30, Math.max(4, p.gap.length + 2));
+    let gapClass = "gap";
+    if (pencilOn()) {
+      // handwriting needs room: never narrower than 9 letters
+      width = Math.max(9, width);
+      gapClass = "gap pen";
+    }
+    const html = `<input class="${gapClass}" data-g="${gapNo}" style="width:${width}ch" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Gap ${gapNo + 1}">`;
     gapNo++;
     return html;
   }).join("");
@@ -2203,6 +2236,13 @@ function gapsStart(deck, note) {
   let newGaps = "";
   if (s.auto) { newGaps = `<button class="btn" id="reshuffle">🔀 New gaps</button>`; }
 
+  let padButton = "";
+  let penHelp = "";
+  if (pencilOn()) {
+    padButton = `<button class="btn primary block" id="pad">✍️ Write the next gap</button>`;
+    penHelp = `<p class="help">Write straight in a gap with your Pencil, or tap <b>Write the next gap</b> to use the pad. Right answers tick green on their own.</p>`;
+  }
+
   app.innerHTML = `
     <h2 style="margin-top:4px">${esc(note.title)}</h2>
     <div class="split wide-left">
@@ -2210,19 +2250,36 @@ function gapsStart(deck, note) {
       <div>
         ${densityPicker}
         <div id="result"></div>
+        ${penHelp}
+        ${padButton}
         <div class="row">
           <button class="btn" id="hint">💡 First letters</button>
           ${newGaps}
         </div>
         <button class="btn primary block" id="check">Check answers</button>
+        ${pencilToggleHtml()}
         ${nextNoteButtons(deck)}
       </div>
     </div>`;
   wireNextNote(deck);
+  wirePencilToggle(() => gapsStart(deck, note));
 
   const inputs = $all(".gap");
-  if (inputs.length > 0) { inputs[0].focus(); }
+  // in Pencil mode don't focus a gap straight away: on a phone that pops the keyboard up
+  if (inputs.length > 0 && !pencilOn()) { inputs[0].focus(); }
+  if (pencilOn()) {
+    s.lastGap = null;
+    $("#pad").onclick = () => gapsPad(inputs);
+  }
   inputs.forEach((inp, i) => {
+    inp.addEventListener("focus", () => { s.lastGap = inp; });
+    if (pencilOn()) {
+      // Scribble (Apple Pencil handwriting) has no Enter key, so tick right answers on their own
+      inp.addEventListener("input", () => {
+        clearTimeout(inp.penTimer);
+        inp.penTimer = setTimeout(() => gapsAutoTick(inputs, i), 700);
+      });
+    }
     inp.addEventListener("keydown", e => {
       if (e.key !== "Enter") { return; }
       e.preventDefault();
@@ -2307,11 +2364,7 @@ function gapsCheck() {
     }
     const answer = s.answers[i];
     if (gapIsRight(inp.value, answer)) {
-      inp.readOnly = true;
-      inp.classList.remove("wrong");
-      inp.classList.add("right");
-      const label = inp.nextElementSibling;
-      if (label && label.classList.contains("fix")) { label.remove(); }
+      gapLock(inp);
       right++;
       return;
     }
@@ -2348,7 +2401,295 @@ function gapsCheck() {
   if (right / total >= 0.5) { cls = "close"; }
   $("#result").innerHTML = `<div class="verdict ${cls}">${right} / ${total} right. The wrong ones are cleared: type them again and press Enter.</div>`;
   const firstWrong = inputs.find(x => !x.readOnly);
-  if (firstWrong) { firstWrong.focus(); }
+  if (firstWrong && !pencilOn()) { firstWrong.focus(); }
+}
+
+// A right gap goes green and can't be changed any more
+function gapLock(inp) {
+  inp.readOnly = true;
+  inp.classList.remove("wrong");
+  inp.classList.remove("target");
+  inp.classList.add("right");
+  const label = inp.nextElementSibling;
+  if (label && label.classList.contains("fix")) { label.remove(); }
+}
+
+// Pencil mode: a gap that's right ticks itself once you stop writing.
+// Wrong ones are left alone (you might still be writing) until you press Check.
+function gapsAutoTick(inputs, i) {
+  const s = session;
+  const inp = inputs[i];
+  if (!inp || inp.readOnly || s.complete) { return; }
+  if (!gapIsRight(inp.value, s.answers[i])) { return; }
+  gapLock(inp);
+  const left = inputs.filter(x => !x.readOnly);
+  if (left.length === 0) {
+    gapsCheck();   // all done: shows the score and the Next note button
+  }
+}
+
+// Pencil mode: write the next empty gap on the pad, Claude turns it into text
+function gapsPad(inputs) {
+  const s = session;
+  let target = null;
+  if (s.lastGap && !s.lastGap.readOnly && !s.lastGap.value.trim()) {
+    target = s.lastGap;
+  }
+  if (!target) { target = inputs.find(x => !x.readOnly && !x.value.trim()); }
+  if (!target) { target = inputs.find(x => !x.readOnly); }
+  if (!target) {
+    toast("Every gap is filled in. Press Check answers.");
+    return;
+  }
+  inputs.forEach(x => x.classList.remove("target"));
+  target.classList.add("target");
+  target.scrollIntoView({ block: "center", behavior: "smooth" });
+  const n = Number(target.dataset.g) + 1;
+  openPad(`Gap ${n}`, text => {
+    target.value = text;
+    s.lastGap = null;
+    target.classList.remove("wrong");
+    gapsAutoTick(inputs, n - 1);
+  }, () => target.classList.remove("target"));
+}
+
+/* ---------- Pencil mode: write instead of type ----------
+   Two ways to write:
+   1. Straight into a box. On iPad, Apple's own "Scribble" turns Apple Pencil
+      writing in any text box into text (free, works offline). Pencil mode just
+      makes the boxes big enough and ticks right answers on their own.
+   2. On the pad: a drawing area. Your writing is sent as a picture to Claude
+      (needs the API key from the ⋯ page) and comes back as text. */
+function pencilOn() {
+  return Boolean(db.settings.pencil);
+}
+
+function pencilToggleHtml() {
+  let checked = "";
+  if (pencilOn()) { checked = "checked"; }
+  return `<label class="toggle"><input type="checkbox" id="pencil" ${checked}> ✍️ Pencil mode (write instead of type)</label>`;
+}
+
+function wirePencilToggle(restart) {
+  const box = $("#pencil");
+  if (!box) { return; }
+  box.onchange = () => {
+    db.settings.pencil = box.checked;
+    saveDb();
+    restart();
+  };
+}
+
+// Opens the writing pad. onText(text) gets what Claude read; onClose() runs however it closes.
+function openPad(title, onText, onClose) {
+  const old = document.querySelector(".pad-wrap");
+  if (old) { old.remove(); }
+  const wrap = document.createElement("div");
+  wrap.className = "pad-wrap";
+  let keyNote = "";
+  if (!getClaudeKey()) {
+    keyNote = `<p class="pad-msg warn">The pad needs a Claude API key (⋯ page) to read your writing. On an iPad you can skip the pad and write straight in the box instead.</p>`;
+  }
+  wrap.innerHTML = `
+    <div class="pad-box" role="dialog" aria-label="Writing pad">
+      <div class="pad-head">
+        <b>✍️ ${esc(title)}</b>
+        <button class="icon-btn" id="padClose" aria-label="Close">✕</button>
+      </div>
+      <canvas class="pad-canvas" id="padCanvas"></canvas>
+      ${keyNote}
+      <p class="pad-msg" id="padMsg">Write the answer, then tap Turn into text.</p>
+      <div class="row">
+        <button class="btn" id="padUndo">↩ Undo</button>
+        <button class="btn" id="padClear">Clear</button>
+        <button class="btn primary" id="padDone">Turn into text</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+
+  const canvas = wrap.querySelector("#padCanvas");
+  const ctx = canvas.getContext("2d");
+  const ratio = Math.min(2, window.devicePixelRatio || 1);   // sharp, but not a huge picture to send
+  const size = { w: 0, h: 0 };
+
+  const strokes = [];
+  let current = null;
+  let penSeen = false;
+  let busy = false;
+
+  // match the drawing surface to the pad's size on screen (again if the screen changes, e.g. unfolding the Duo)
+  function fitCanvas() {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (w === size.w && h === size.h) { return; }
+    size.w = w;
+    size.h = h;
+    canvas.width = Math.max(1, Math.round(w * ratio));
+    canvas.height = Math.max(1, Math.round(h * ratio));
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    redraw();
+  }
+  function onResize() {
+    if (!document.body.contains(wrap)) {
+      window.removeEventListener("resize", onResize);
+      return;
+    }
+    fitCanvas();
+  }
+  window.addEventListener("resize", onResize);
+
+  function redraw() {
+    ctx.fillStyle = "#ffffff";   // always dark ink on white, so it reads clearly
+    ctx.fillRect(0, 0, size.w, size.h);
+    ctx.strokeStyle = "#111111";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    strokes.forEach(st => {
+      ctx.beginPath();
+      st.forEach((pt, k) => {
+        if (k === 0) {
+          ctx.moveTo(pt[0], pt[1]);
+          ctx.lineTo(pt[0] + 0.1, pt[1] + 0.1);   // so a dot still shows
+        } else {
+          ctx.lineTo(pt[0], pt[1]);
+        }
+      });
+      ctx.stroke();
+    });
+  }
+  fitCanvas();
+
+  function point(e) {
+    const r = canvas.getBoundingClientRect();
+    return [e.clientX - r.left - canvas.clientLeft, e.clientY - r.top - canvas.clientTop];
+  }
+
+  canvas.addEventListener("pointerdown", e => {
+    if (e.pointerType === "pen") { penSeen = true; }
+    // palm rejection: once the Pencil has been used, ignore fingers on the pad
+    if (e.pointerType === "touch" && penSeen) { return; }
+    e.preventDefault();
+    fitCanvas();
+    canvas.setPointerCapture(e.pointerId);
+    current = [point(e)];
+    strokes.push(current);
+    redraw();
+  });
+  canvas.addEventListener("pointermove", e => {
+    if (!current) { return; }
+    let events = [e];
+    if (e.getCoalescedEvents) { events = e.getCoalescedEvents(); }   // smoother lines from fast pens
+    events.forEach(ev => current.push(point(ev)));
+    redraw();
+  });
+  function endStroke() { current = null; }
+  canvas.addEventListener("pointerup", endStroke);
+  canvas.addEventListener("pointercancel", endStroke);
+
+  function close() {
+    wrap.remove();
+    if (onClose) { onClose(); }
+  }
+  const msg = wrap.querySelector("#padMsg");
+  wrap.querySelector("#padClose").onclick = close;
+  wrap.querySelector("#padUndo").onclick = () => {
+    strokes.pop();
+    redraw();
+  };
+  wrap.querySelector("#padClear").onclick = () => {
+    strokes.length = 0;
+    redraw();
+  };
+  wrap.querySelector("#padDone").onclick = async () => {
+    if (busy) { return; }
+    if (strokes.length === 0) {
+      msg.textContent = "Write something first 👀";
+      return;
+    }
+    if (!getClaudeKey()) {
+      msg.textContent = "Add a Claude API key on the ⋯ page first, or write straight in the box on an iPad.";
+      return;
+    }
+    busy = true;
+    const done = wrap.querySelector("#padDone");
+    done.disabled = true;
+    msg.textContent = "Reading your writing…";
+    try {
+      const picture = canvas.toDataURL("image/png").split(",")[1];
+      const text = await claudeReadHandwriting(picture);
+      if (!text) {
+        msg.textContent = "Couldn't make out any words. Try writing a bit bigger.";
+        busy = false;
+        done.disabled = false;
+        return;
+      }
+      wrap.remove();
+      onText(text);
+      if (onClose) { onClose(); }
+    } catch (err) {
+      msg.textContent = "Claude couldn't read it (" + err.message + "). Try again.";
+      busy = false;
+      done.disabled = false;
+    }
+  };
+}
+
+const READ_SYSTEM = `You transcribe handwriting from a revision app. The picture is someone's handwritten answer to a revision question.
+Return exactly the words they wrote, in reading order, as plain text on one line.
+- Do NOT correct spelling, finish words, or change what they wrote: the app is testing whether they remembered it, so a misspelling must stay misspelled.
+- Ignore crossed-out words and stray marks.
+- If a letter is genuinely unclear, pick the most likely one.
+- If there is no readable writing, return an empty string.`;
+
+const READ_SCHEMA = {
+  type: "object",
+  properties: {
+    text: { type: "string", description: "Exactly what was written" }
+  },
+  required: ["text"],
+  additionalProperties: false
+};
+
+async function claudeReadHandwriting(pngBase64) {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": getClaudeKey(),
+      "anthropic-version": "2026-10-21",
+      "anthropic-beta": "server-side-fallback-2026-07-01",
+      "anthropic-dangerous-direct-browser-access": "true"
+    },
+    body: JSON.stringify({
+      model: "claude-opus-5-5",
+      max_tokens: 8000,
+      system: READ_SYSTEM,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/png", data: pngBase64 } },
+          { type: "text", text: "Transcribe this handwriting." }
+        ]
+      }],
+      output_config: { effort: "low", format: { type: "json_schema", schema: READ_SCHEMA } },
+      fallbacks: "default"
+    })
+  });
+  if (!res.ok) {
+    let problem = "error " + res.status;
+    if (res.status === 401) { problem = "the API key was rejected"; }
+    try {
+      const err = await res.json();
+      if (res.status !== 401 && err.error && err.error.message) { problem = err.error.message; }
+    } catch (e) { /* not JSON */ }
+    throw new Error(problem);
+  }
+  const data = await res.json();
+  if (data.stop_reason === "refusal") { throw new Error("it declined to read this one"); }
+  const text = data.content.filter(b => b.type === "text").map(b => b.text).join("");
+  const out = JSON.parse(text);
+  return String(out.text || "").replace(/\s+/g, " ").trim();
 }
 
 /* ---------- 6. First letters ---------- */
