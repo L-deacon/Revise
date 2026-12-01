@@ -176,6 +176,7 @@ label.field { display: block; margin: 14px 0 6px; font-weight: 600; }
 .deck-row > div:first-child, .item-row > div:first-child { flex: 1; min-width: 0; }
 .deck-name { font-weight: 700; font-size: 1.05rem; }
 .mix-row { background: var(--accent-soft); border-color: var(--accent); }
+.dist-row { background: var(--warn-soft); border-color: var(--warn); }
 .item-row .front { font-weight: 600; }
 .item-row .front { overflow-wrap: anywhere; }
 /* preview wraps onto 2 lines, then "…" */

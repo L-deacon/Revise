@@ -245,8 +245,40 @@ function mixDeck() {
   return deck;
 }
 
+/* "Distinction questions": another pretend subject, built from every card
+   and note (in any subject) that's a distinction trigger (communication,
+   reuse / patterns, test frameworks) or is about the D1-D3 answers. */
+const DIST_ID = "distinction";
+
+function isDistinctionItem(text) {
+  if (distinctionHint(text)) { return true; }
+  return /^(d[123]\b|trigger|distinction|the 3 distinction)/i.test(text.trim());
+}
+
+function distinctionDeck() {
+  const deck = {
+    id: DIST_ID,
+    name: "Distinction questions",
+    virtual: true,
+    distinction: true,
+    sources: [],
+    cards: [],
+    notes: [],
+    bestMatch: db.stats.bestMatchDist
+  };
+  db.decks.forEach(d => {
+    const cards = d.cards.filter(c => isDistinctionItem(c.front));
+    const notes = d.notes.filter(n => isDistinctionItem(n.title));
+    if (cards.length > 0 || notes.length > 0) { deck.sources.push(d); }
+    deck.cards = deck.cards.concat(cards);
+    deck.notes = deck.notes.concat(notes);
+  });
+  return deck;
+}
+
 function findDeck(id) {
   if (id === ALL_ID) { return mixDeck(); }
+  if (id === DIST_ID) { return distinctionDeck(); }
   return db.decks.find(d => d.id === id);
 }
 
@@ -423,7 +455,7 @@ function render() {
     const page = p[2];
     if (!page) { renderDeck(deck); return; }
     // the mix has nothing of its own to edit, only study pages
-    if (deck.virtual && page !== "pick" && page !== "study") { go("/deck/" + ALL_ID); return; }
+    if (deck.virtual && page !== "pick" && page !== "study") { go("/deck/" + deck.id); return; }
     if (page === "cards") { renderCards(deck); return; }
     if (page === "card") { renderCardEditor(deck, p[3]); return; }
     if (page === "bulk") { renderBulk(deck); return; }
@@ -477,6 +509,16 @@ function renderHome() {
     let mixInfo = `${plural(mix.sources.length, "subject")} · ${plural(mix.cards.length, "card")} · ${plural(mix.notes.length, "note")}`;
     html += `<a class="deck-row mix-row" href="#/deck/${ALL_ID}" style="margin-bottom:10px">
       <div><div class="deck-name">🔀 All subjects</div><div class="muted small">${mixInfo}</div></div>${mixBadge}</a>`;
+  }
+
+  const dist = distinctionDeck();
+  if (dist.cards.length + dist.notes.length > 0) {
+    const distDue = dist.cards.filter(c => isDue(c, now)).length;
+    let distBadge = `<span class="badge">${distDue} due</span>`;
+    if (distDue === 0) { distBadge = `<span class="badge done">✓ done</span>`; }
+    html += `<a class="deck-row mix-row dist-row" href="#/deck/${DIST_ID}" style="margin-bottom:10px">
+      <div><div class="deck-name">🎯 Distinction questions</div>
+      <div class="muted small">Communication, reuse, testing · ${plural(dist.cards.length, "card")} · ${plural(dist.notes.length, "note")}</div></div>${distBadge}</a>`;
   }
 
   html += `<div class="list two-up">`;
@@ -561,6 +603,21 @@ function renderDeck(deck) {
   html += `</div><h2>Long answers <span class="muted small">(notes)</span></h2><div class="modes">`;
   MODES.filter(m => m.needs === "notes").forEach(m => { html += modeTile(deck, m); });
   html += `</div>`;
+
+  if (deck.distinction) {
+    html += `<div class="panel" style="margin-top:16px">
+      <h3>What's in here</h3>
+      <p class="muted small" style="margin:0">Every question from your subjects that should trigger a distinction answer, plus your D1-D3 notes:</p>
+      <ul class="small" style="margin:8px 0 0;padding-left:20px">
+        <li><b>D1 Communication</b>: compare and contrast. No winner needed.</li>
+        <li><b>D2 Reuse / patterns</b>: evaluate and recommend. Pick a winner.</li>
+        <li><b>D3 Test frameworks</b>: evaluate and justify. Pick a winner.</li>
+      </ul>
+      <p class="muted small" style="margin:8px 0 0">From: ${deck.sources.map(d => esc(d.name)).join(", ")}</p>
+    </div>`;
+    app.innerHTML = html;
+    return;
+  }
 
   if (deck.virtual) {
     renderMixPicker(html);
@@ -2045,7 +2102,8 @@ function matchDone() {
   if (s.mistakes === 0) { detail = "No wrong guesses. Clean."; }
   if (!s.deck.bestMatch || ms < s.deck.bestMatch) {
     s.deck.bestMatch = ms;
-    if (s.deck.virtual) { db.stats.bestMatchAll = ms; }
+    if (s.deck.id === ALL_ID) { db.stats.bestMatchAll = ms; }
+    if (s.deck.id === DIST_ID) { db.stats.bestMatchDist = ms; }
     saveDb();
     detail = detail + " New personal best! 🏅";
   }
@@ -2698,10 +2756,10 @@ setInterval(focusTick, 1000);
    --------------------------------------------------------------------- */
 function dayPlan() {
   const steps = [];
-  const has = id => db.decks.some(d => d.id === id);
-  if (has("am2-dist")) {
-    steps.push(["🎯 Distinction answers: Flashcards", "#/deck/am2-dist/study/flash"]);
-    steps.push(["🎤 Say the 3 distinction answers out loud", "#/deck/am2-dist/study/interview"]);
+  const dist = distinctionDeck();
+  if (dist.cards.length + dist.notes.length > 0) {
+    steps.push(["🎯 Distinction questions: Flashcards", `#/deck/${DIST_ID}/study/flash`]);
+    steps.push(["🎤 Distinction questions: Mock interview", `#/deck/${DIST_ID}/study/interview`]);
   }
   steps.push(["🃏 Flashcards on everything due", "#/deck/all/study/flash"]);
   steps.push(["🎤 Mock interview: 10 random questions", "#/deck/all/study/interview"]);
